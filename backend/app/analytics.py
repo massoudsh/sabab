@@ -218,6 +218,47 @@ def forecast_by_period(df: pd.DataFrame, metric_col: str, date_col: str, periods
     return {"ok": True, "labels": [f"دورهٔ بعد {index + 1}" for index in range(periods)], "series": [{"name": "پیش‌بینی", "data": future}], "slope": slope, "history": values}
 
 
+def profile_columns(df: pd.DataFrame) -> list[dict]:
+    """پروفایل هر ستون برای صفحهٔ گزارش (معادل field profile در ابزارهای BI).
+
+    برای هر ستون نوع تشخیص‌داده‌شده، درصد مقدار خالی، تعداد مقدار یکتا و
+    خلاصه‌ای مناسب همان نوع (کمینه/بیشینهٔ عددی یا نمونهٔ مقادیر متنی) را
+    برمی‌گرداند تا کاربر پیش از تحلیل از کیفیت داده آگاه شود.
+    """
+    date_cols = set(detect_date_columns(df))
+    rows = int(df.shape[0])
+    result = []
+    for col in df.columns:
+        series = df[col]
+        nulls = int(series.isna().sum())
+        entry = {
+            "name": col,
+            "null_pct": round(nulls / rows * 100, 1) if rows else 0.0,
+            "distinct": int(series.nunique(dropna=True)),
+            "min": None,
+            "max": None,
+            "sample": [],
+        }
+        if col in date_cols:
+            parsed = as_datetime(df, col).dropna()
+            entry["type"] = "date"
+            if not parsed.empty:
+                entry["min"] = parsed.min().date().isoformat()
+                entry["max"] = parsed.max().date().isoformat()
+        elif pd.api.types.is_numeric_dtype(series):
+            clean = series.dropna()
+            entry["type"] = "number"
+            if not clean.empty:
+                entry["min"] = float(clean.min())
+                entry["max"] = float(clean.max())
+        else:
+            entry["type"] = "text"
+            if not nulls == rows:
+                entry["sample"] = [str(value) for value in series.dropna().astype(str).value_counts().head(3).index]
+        result.append(entry)
+    return result
+
+
 def _fmt(value: float) -> str:
     if value is None:
         return "-"

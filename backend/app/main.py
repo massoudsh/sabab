@@ -12,12 +12,15 @@ from .schemas import (
     AlertCreate,
     AskRequest,
     AskResponse,
+    ColumnProfile,
     CommentCreate,
     ConnectionCreate,
     DashboardCreate,
     DatasetDetail,
     DatasetMeta,
     Insight,
+    KpiTargetCreate,
+    SavedQuestionCreate,
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
@@ -130,12 +133,78 @@ def delete_alert(alert_id: str):
 @app.get("/api/datasets/{dataset_id}/kpis")
 def get_kpis(dataset_id: str):
     _, df = _require_dataset(dataset_id)
+    targets = {record["metric_col"]: record for record in workspace.list_records("kpi_targets") if record["dataset_id"] == dataset_id}
     cards = []
     for column in analytics.numeric_columns(df)[:8]:
         value = analytics.aggregate_column(df, column, "sum")
         average = analytics.aggregate_column(df, column, "mean")
-        cards.append({"name": column, "sum": value, "average": average, "unit": "مقدار"})
+        target_record = targets.get(column)
+        card = {"name": column, "sum": value, "average": average, "unit": "مقدار", "target": None, "direction": None, "attainment": None, "met": None}
+        if target_record and value is not None and value != 0:
+            target = float(target_record["target"])
+            direction = target_record.get("direction", "at_least")
+            is_top = value >= target if direction == "at_least" else value <= target
+            attainment = (value / target * 100) if target else None
+            card.update({"target": target, "direction": direction, "attainment": round(attainment, 1) if attainment is not None else None, "met": is_top})
+        cards.append(card)
     return cards
+
+
+@app.get("/api/datasets/{dataset_id}/profile", response_model=list[ColumnProfile])
+def get_profile(dataset_id: str):
+    _, df = _require_dataset(dataset_id)
+    return analytics.profile_columns(df)
+
+
+@app.get("/api/kpi-targets")
+def list_kpi_targets(dataset_id: str | None = None):
+    records = workspace.list_records("kpi_targets")
+    return [record for record in records if not dataset_id or record["dataset_id"] == dataset_id]
+
+
+@app.post("/api/kpi-targets")
+def create_kpi_target(payload: KpiTargetCreate):
+    _, df = _require_dataset(payload.dataset_id)
+    if payload.metric_col not in analytics.numeric_columns(df):
+        raise HTTPException(status_code=400, detail="ستون هدف باید عددی باشد.")
+    if payload.direction not in ("at_least", "at_most"):
+        raise HTTPException(status_code=400, detail="جهت هدف باید at_least یا at_most باشد.")
+    existing = next(
+        (record for record in workspace.list_records("kpi_targets")
+         if record["dataset_id"] == payload.dataset_id and record["metric_col"] == payload.metric_col),
+        None,
+    )
+    if existing:
+        return workspace.update_record("kpi_targets", existing["id"], payload.model_dump()) or existing
+    return workspace.add_record("kpi_targets", payload.model_dump())
+
+
+@app.delete("/api/kpi-targets/{target_id}")
+def delete_kpi_target(target_id: str):
+    if not workspace.delete_record("kpi_targets", target_id):
+        raise HTTPException(status_code=404, detail="هدف پیدا نشد.")
+    return {"ok": True}
+
+
+@app.get("/api/saved-questions")
+def list_saved_questions(dataset_id: str | None = None):
+    records = workspace.list_records("saved_questions")
+    return [record for record in records if not dataset_id or record["dataset_id"] == dataset_id]
+
+
+@app.post("/api/saved-questions")
+def create_saved_question(payload: SavedQuestionCreate):
+    _require_dataset(payload.dataset_id)
+    if not payload.question.strip():
+        raise HTTPException(status_code=400, detail="متن پرسش نمی‌تواند خالی باشد.")
+    return workspace.add_record("saved_questions", {**payload.model_dump(), "question": payload.question.strip()})
+
+
+@app.delete("/api/saved-questions/{question_id}")
+def delete_saved_question(question_id: str):
+    if not workspace.delete_record("saved_questions", question_id):
+        raise HTTPException(status_code=404, detail="پرسش ذخیره‌شده پیدا نشد.")
+    return {"ok": True}
 
 
 @app.get("/api/datasets/{dataset_id}/forecast")
@@ -213,6 +282,11 @@ def delete_dataset(dataset_id: str):
     return {"ok": True, "removed": workspace.delete_dataset_records(dataset_id)}
 
 
+def _ask_response(parsed, **payload) -> AskResponse:
+    """پاسخ سؤال را با فیلترهای شناسایی‌شده می‌سازد تا کلاینت بتواند آن‌ها را نشان دهد."""
+    return AskResponse(filters=getattr(parsed, "filters", None) or {}, **payload)
+
+
 @app.post("/api/ask", response_model=AskResponse)
 def ask(payload: AskRequest):
     meta = datastore.get_meta(payload.dataset_id)
@@ -224,11 +298,24 @@ def ask(payload: AskRequest):
     df = datastore.load_dataframe(payload.dataset_id)
     intent = nlu.parse_question(payload.question, df)
 
+    # فیلترهای استخراج‌شده از متن سؤال (مثلاً «فروش تهران») پیش از هر تحلیلی
+    # اعمال می‌شوند تا همهٔ intentها یک‌جور رفتار کنند.
+    if intent.filters:
+        df = analytics.apply_filters(df, intent.filters)
+        if df.empty:
+            details = "، ".join(f"{col} = {value}" for col, value in intent.filters.items())
+            return _ask_response(
+                intent,
+                ok=False,
+                intent=intent.kind,
+                answer=f"هیچ ردیفی با این فیلتر پیدا نشد ({details}). فیلتر را تغییر دهید.",
+            )
+
     if intent.kind == "aggregate":
         value = analytics.aggregate_column(df, intent.metric_col, intent.func)
         label = analytics.FA_FUNC_LABEL.get(intent.func, intent.func)
         answer = f"{label} «{intent.metric_col}» برابر است با {analytics._fmt(value)}."
-        return AskResponse(ok=True, intent=intent.kind, answer=answer)
+        return _ask_response(intent, ok=True, intent=intent.kind, answer=answer)
 
     if intent.kind == "groupby":
         result = analytics.groupby_aggregate(
@@ -246,7 +333,8 @@ def ask(payload: AskRequest):
             )
         else:
             answer = "داده‌ای برای این گروه‌بندی پیدا نشد."
-        return AskResponse(
+        return _ask_response(
+            intent,
             ok=True,
             intent=intent.kind,
             answer=answer,
@@ -261,8 +349,9 @@ def ask(payload: AskRequest):
     if intent.kind == "explain_change":
         result = analytics.explain_change(df, intent.metric_col, intent.group_col, intent.date_col)
         if not result["ok"]:
-            return AskResponse(ok=False, intent=intent.kind, answer=result["reason"])
-        return AskResponse(
+            return _ask_response(intent, ok=False, intent=intent.kind, answer=result["reason"])
+        return _ask_response(
+            intent,
             ok=True,
             intent=intent.kind,
             answer=result["narrative"],
@@ -283,7 +372,7 @@ def ask(payload: AskRequest):
             )
         else:
             answer = f"روند {label} «{intent.metric_col}» محاسبه شد."
-        return AskResponse(ok=True, intent=intent.kind, answer=answer, chart=result)
+        return _ask_response(intent, ok=True, intent=intent.kind, answer=answer, chart=result)
 
     # fallback
     desc = analytics.describe(df)
@@ -294,7 +383,7 @@ def ask(payload: AskRequest):
         "می‌توانید مثلاً بپرسید «مجموع فروش به تفکیک محصول چقدر است؟» یا "
         "«چرا فروش کاهش پیدا کرد؟»."
     )
-    return AskResponse(ok=False, intent="fallback", answer=answer)
+    return _ask_response(intent, ok=False, intent="fallback", answer=answer)
 
 
 # لندینگ‌پیج استاتیک (اختیاری) در /landing سرو می‌شود؛ باید پیش از mount ریشه ثبت شود.

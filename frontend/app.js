@@ -5,7 +5,7 @@ try { Object.assign(settings, JSON.parse(localStorage.getItem(SETTINGS_KEY) || "
 const fa = (value) => { const text = String(value); return settings.persianDigits ? text.replace(/\d/g, (digit) => "۰۱۲۳۴۵۶۷۸۹"[digit]) : text; };
 const number = (value) => { const numeric = Number(value || 0); return settings.persianDigits ? numeric.toLocaleString("fa-IR") : numeric.toLocaleString("en-US"); };
 const formatDate = (value) => { if (!value) return "—"; const date = new Date(value); if (Number.isNaN(date.getTime())) return "—"; try { return new Intl.DateTimeFormat("fa-IR", { dateStyle: "medium" }).format(date); } catch (error) { return fa(String(value).slice(0, 10)); } };
-const state = { datasets: [], currentDatasetId: null, currentDetail: null, currentInsights: [], kpis: [], alerts: [], allAlerts: [], connections: [], comments: [], dashboards: [] };
+const state = { datasets: [], currentDatasetId: null, currentDetail: null, currentInsights: [], kpis: [], alerts: [], allAlerts: [], connections: [], comments: [], dashboards: [], savedQuestions: [], profile: [] };
 const titles = { dashboard: "نمای کلی", datasets: "دیتاست‌ها", insights: "بینش‌ها", reports: "گزارش‌ها", settings: "تنظیمات" };
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -38,10 +38,30 @@ function renderFeatureCenter() {
     ? state.dashboards.map((dashboard) => `<li><span class="feature-list-name">${escapeHtml(dashboard.name)}</span><button class="danger-button" type="button" data-delete-dashboard="${escapeHtml(dashboard.id)}">حذف</button></li>`).join("")
     : '<li class="feature-list-empty">داشبوردی ذخیره نشده است</li>';
   target.innerHTML = `<div class="feature-card"><div class="feature-title">منبع داده (فایل) <span>↻</span></div><p>این فایل را به‌عنوان منبع ثبت کنید؛ اتصال زنده و همگام‌سازی خودکار فعال نیست.</p><form data-feature="connection"><input name="name" placeholder="نام اتصال" value="${escapeHtml(detail.name)}" required /><button class="secondary-button" type="submit">ثبت اتصال</button></form></div><div class="feature-card"><div class="feature-title">داشبورد تیمی <span>▥</span></div><p>یک نمای تحلیلی قابل اشتراک برای این دیتاست بسازید.</p><form data-feature="dashboard"><input name="name" placeholder="نام داشبورد" required /><button class="secondary-button" type="submit">ذخیره داشبورد</button></form><ul class="feature-list">${dashboardList}</ul></div><div class="feature-card"><div class="feature-title">هشدار هوشمند <span>!</span></div><p>وقتی میانگین یک شاخص از آستانه عبور کرد، هشدار بسازید.</p><form data-feature="alert"><select name="metric" required>${metrics.map((metric) => `<option value="${escapeHtml(metric)}">${escapeHtml(metric)}</option>`).join("")}</select><input name="threshold" type="number" placeholder="آستانه" required /><select name="direction"><option value="below">کمتر از</option><option value="above">بیشتر از</option></select><button class="secondary-button" type="submit">فعال‌سازی</button></form></div><div class="feature-card"><div class="feature-title">پیش‌بینی روند <span>↗</span></div><p>سه دورهٔ آینده را با روند تاریخی برآورد کنید.</p><form data-feature="forecast"><select name="metric" required>${metrics.map((metric) => `<option value="${escapeHtml(metric)}">${escapeHtml(metric)}</option>`).join("")}</select><select name="date" required>${dates.map((date) => `<option value="${escapeHtml(date)}">${escapeHtml(date)}</option>`).join("")}</select><button class="secondary-button" type="submit">محاسبه</button></form><div class="feature-result" id="forecast-result" hidden></div></div><div class="feature-card"><div class="feature-title">همکاری تیمی <span>◌</span></div><p>داشبورد و یادداشت تیمی را برای این دیتاست ذخیره کنید.</p><form data-feature="comment"><input name="author" placeholder="نام شما" required /><input name="body" placeholder="یادداشت کوتاه" required /><button class="secondary-button" type="submit">ثبت یادداشت</button></form></div>`;
+  target.insertAdjacentHTML("beforeend", buildKpiTargetCard(metrics) + buildSavedQuestionsCard());
   target.insertAdjacentHTML("beforeend", '<div id="feature-status" class="feature-status" aria-live="polite"></div>');
   target.querySelectorAll("form[data-feature]").forEach((form) => form.addEventListener("submit", handleFeatureSubmit));
   target.querySelectorAll("[data-delete-dashboard]").forEach((button) => button.addEventListener("click", () => deleteDashboard(button.dataset.deleteDashboard)));
+  target.querySelectorAll("[data-run-question]").forEach((button) => button.addEventListener("click", () => { switchView("dashboard"); askQuestion(button.dataset.runQuestion); }));
+  target.querySelectorAll("[data-delete-question]").forEach((button) => button.addEventListener("click", () => deleteSavedQuestion(button.dataset.deleteQuestion)));
   renderFeatureStatus();
+}
+function buildKpiTargetCard(metrics) {
+  const targets = state.kpis.filter((kpi) => kpi.target != null);
+  const list = targets.length
+    ? targets.map((kpi) => {
+      const percent = kpi.attainment == null ? "—" : `${fa(Math.round(kpi.attainment))}٪`;
+      return `<li><span class="feature-list-name">${escapeHtml(kpi.name)}</span><span class="kpi-pill ${kpi.met ? "met" : "missed"}">${percent}</span></li>`;
+    }).join("")
+    : '<li class="feature-list-empty">هدفی تعیین نشده است</li>';
+  const options = metrics.map((metric) => `<option value="${escapeHtml(metric)}">${escapeHtml(metric)}</option>`).join("");
+  return `<div class="feature-card"><div class="feature-title">هدف KPI <span>◎</span></div><p>برای هر شاخص هدف بگذارید و درصد تحقق را ببینید.</p><form data-feature="kpi"><select name="metric" required>${options}</select><input name="target" type="number" step="any" placeholder="مقدار هدف" required /><select name="direction"><option value="at_least">حداقل</option><option value="at_most">حداکثر</option></select><button class="secondary-button" type="submit">ثبت هدف</button></form><ul class="feature-list">${list}</ul></div>`;
+}
+function buildSavedQuestionsCard() {
+  const list = state.savedQuestions.length
+    ? state.savedQuestions.map((item) => `<li><button class="feature-list-run" type="button" data-run-question="${escapeHtml(item.question)}">${escapeHtml(item.question)}</button><button class="danger-button" type="button" data-delete-question="${escapeHtml(item.id)}">حذف</button></li>`).join("")
+    : '<li class="feature-list-empty">پرسشی ذخیره نشده است</li>';
+  return `<div class="feature-card"><div class="feature-title">پرسش‌های ذخیره‌شده <span>★</span></div><p>پرسش‌های پرکاربرد را ذخیره کنید و با یک کلیک دوباره اجرا کنید.</p><ul class="feature-list">${list}</ul></div>`;
 }
 async function handleFeatureSubmit(event) {
   event.preventDefault();
@@ -53,6 +73,7 @@ async function handleFeatureSubmit(event) {
     if (kind === "dashboard") await api("/api/dashboards", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: values.name, dataset_id: state.currentDatasetId, widgets: ["overview", "insights", "forecast"] }) });
     if (kind === "alert") await api("/api/alerts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: `هشدار ${values.metric}`, dataset_id: state.currentDatasetId, metric_col: values.metric, threshold: Number(values.threshold), direction: values.direction }) });
     if (kind === "comment") await api("/api/comments", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dataset_id: state.currentDatasetId, author: values.author, body: values.body }) });
+    if (kind === "kpi") await api("/api/kpi-targets", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dataset_id: state.currentDatasetId, metric_col: values.metric, target: Number(values.target), direction: values.direction }) });
     if (kind === "forecast") {
       const result = await api(`/api/datasets/${state.currentDatasetId}/forecast?metric_col=${encodeURIComponent(values.metric)}&date_col=${encodeURIComponent(values.date)}&periods=3`);
       renderForecastResult(result, values.metric);
@@ -90,6 +111,22 @@ async function deleteDataset(id) {
     renderDashboard(); renderInsightsPage(); renderReport();
   } catch (error) { showToast(error.message); }
 }
+async function deleteSavedQuestion(id) {
+  try {
+    await api(`/api/saved-questions/${encodeURIComponent(id)}`, { method: "DELETE" });
+    showToast("پرسش ذخیره‌شده حذف شد");
+    await loadFeatureData();
+    renderFeatureCenter();
+  } catch (error) { showToast(error.message); }
+}
+async function saveQuestion(question) {
+  try {
+    await api("/api/saved-questions", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dataset_id: state.currentDatasetId, question }) });
+    showToast("پرسش ذخیره شد؛ در کارت «پرسش‌های ذخیره‌شده» قابل اجراست");
+    await loadFeatureData();
+    renderFeatureCenter();
+  } catch (error) { showToast(error.message); }
+}
 async function deleteDashboard(id) {
   if (!window.confirm("این داشبورد حذف شود؟")) return;
   try {
@@ -102,12 +139,13 @@ async function deleteDashboard(id) {
 async function loadFeatureData() {
   if (!state.currentDatasetId) return;
   try {
-    const [kpis, alerts, connections, comments, dashboards] = await Promise.all([
+    const [kpis, alerts, connections, comments, dashboards, savedQuestions] = await Promise.all([
       api(`/api/datasets/${state.currentDatasetId}/kpis`),
       api(`/api/alerts`),
       api(`/api/connections`),
       api(`/api/comments?dataset_id=${encodeURIComponent(state.currentDatasetId)}`),
       api(`/api/dashboards`),
+      api(`/api/saved-questions?dataset_id=${encodeURIComponent(state.currentDatasetId)}`),
     ]);
     state.kpis = kpis;
     state.allAlerts = alerts;
@@ -115,7 +153,8 @@ async function loadFeatureData() {
     state.connections = connections.filter((connection) => connection.dataset_id === state.currentDatasetId);
     state.comments = comments;
     state.dashboards = dashboards.filter((dashboard) => dashboard.dataset_id === state.currentDatasetId);
-    renderFeatureStatus();
+    state.savedQuestions = savedQuestions;
+    renderFeatureCenter();
     renderNotificationDot();
   } catch (error) { showToast(error.message); }
 }
@@ -151,6 +190,7 @@ async function selectDataset(id, notify = true) {
   try {
     state.currentDetail = await api(`/api/datasets/${id}`);
     state.currentInsights = settings.autoInsights ? await api(`/api/datasets/${id}/insights`) : [];
+    state.profile = await api(`/api/datasets/${id}/profile`);
     if (notify) showToast(`دیتاست «${state.currentDetail.name}» انتخاب شد`);
     renderDashboard(); renderInsightsPage(); renderReport(); await loadFeatureData();
   } catch (error) { showToast(error.message); }
@@ -190,13 +230,89 @@ async function renderInsightsPage() {
 }
 function renderDatasetsTable() { const query = ($( "#dataset-search")?.value || "").trim().toLowerCase(); const datasets = state.datasets.filter((dataset) => dataset.name.toLowerCase().includes(query)); $("#dataset-table-count").textContent = `${fa(datasets.length)} دیتاست`; $("#datasets-empty").classList.toggle("hidden", datasets.length > 0); $(".dataset-table").classList.toggle("hidden", datasets.length === 0); $("#datasets-table-body").innerHTML = datasets.map((dataset) => `<tr><td><div class="dataset-name">${escapeHtml(dataset.name)}</div><div class="dataset-meta">شناسه: ${escapeHtml(dataset.id.slice(0, 8))}</div></td><td>${fa(number(dataset.rows))}</td><td>${fa(number(dataset.columns.length))}</td><td>${escapeHtml(formatDate(dataset.uploaded_at))}</td><td><span class="status-badge">آماده تحلیل</span></td><td><button class="table-action" type="button" data-select-id="${escapeHtml(dataset.id)}">مشاهده</button><button class="table-action danger" type="button" data-delete-id="${escapeHtml(dataset.id)}">حذف</button></td></tr>`).join(""); $$("[data-select-id]").forEach((button) => button.addEventListener("click", () => { selectDataset(button.dataset.selectId); switchView("dashboard"); })); $$("[data-delete-id]").forEach((button) => button.addEventListener("click", () => deleteDataset(button.dataset.deleteId))); }
 function renderEmptyState() { renderDashboard(); renderInsightsPage(); renderReport(); }
-function renderReport() { const target = $("#report-content"); const detail = state.currentDetail; if (!detail) { target.innerHTML = '<div class="panel empty-state"><div class="empty-icon">▥</div><h3>گزارشی برای نمایش نیست</h3><p>یک دیتاست را انتخاب کنید تا گزارش آن ساخته شود.</p></div>'; return; } target.innerHTML = `${truncationNotice(detail)}<div class="report-grid"><div class="report-card"><small>نام دیتاست</small><strong>${escapeHtml(detail.name)}</strong></div><div class="report-card"><small>تعداد سطر</small><strong>${fa(number(detail.rows))}</strong></div><div class="report-card"><small>ستون‌های عددی</small><strong>${fa(number(detail.numeric_columns.length))}</strong></div></div><div class="panel report-preview"><h3>پیش‌نمایش داده</h3><p class="muted-text">پنج سطر اول دیتاست برای بررسی سریع ساختار داده</p><div class="table-scroll">${detail.preview?.length ? renderTable(detail.preview) : '<div class="empty-state">پیش‌نمایشی وجود ندارد.</div>'}</div></div>`; }
+function renderReport() {
+  const target = $("#report-content");
+  const detail = state.currentDetail;
+  if (!detail) {
+    target.innerHTML = '<div class="panel empty-state"><div class="empty-icon">▥</div><h3>گزارشی برای نمایش نیست</h3><p>یک دیتاست را انتخاب کنید تا گزارش آن ساخته شود.</p></div>';
+    return;
+  }
+  const typeLabel = { number: "عددی", text: "متنی", date: "تاریخ" };
+  const profile = state.profile || [];
+  const profileDisplay = profile.map((column) => ({
+    "ستون": column.name,
+    "نوع": typeLabel[column.type] || column.type,
+    "درصد خالی": `${fa(column.null_pct)}٪`,
+    "مقادیر یکتا": fa(number(column.distinct)),
+    "کمینه": column.min == null ? "—" : formatCell(column.min),
+    "بیشینه": column.max == null ? "—" : formatCell(column.max),
+    "نمونه": column.sample && column.sample.length ? column.sample.join("، ") : "—",
+  }));
+  const hasPreview = Boolean(detail.preview && detail.preview.length);
+  target.innerHTML = `${truncationNotice(detail)}<div class="report-grid"><div class="report-card"><small>نام دیتاست</small><strong>${escapeHtml(detail.name)}</strong></div><div class="report-card"><small>تعداد سطر</small><strong>${fa(number(detail.rows))}</strong></div><div class="report-card"><small>ستون‌های عددی</small><strong>${fa(number(detail.numeric_columns.length))}</strong></div></div><div class="panel report-preview"><div class="panel-header"><div><h3>پروفایل ستون‌ها</h3><p class="muted-text">نوع، درصد مقدار خالی، تعداد مقدار یکتا و دامنهٔ هر ستون</p></div><button class="secondary-button" id="export-profile" type="button">خروجی CSV</button></div><div class="table-scroll">${profileDisplay.length ? renderTable(profileDisplay) : '<div class="empty-state">پروفایلی موجود نیست.</div>'}</div></div><div class="panel report-preview"><div class="panel-header"><div><h3>پیش‌نمایش داده</h3><p class="muted-text">پنج سطر اول دیتاست برای بررسی سریع ساختار داده</p></div><button class="secondary-button" id="export-preview" type="button">خروجی CSV</button></div><div class="table-scroll">${hasPreview ? renderTable(detail.preview) : '<div class="empty-state">پیش‌نمایشی وجود ندارد.</div>'}</div></div>`;
+  const profileButton = $("#export-profile");
+  if (profileButton) profileButton.addEventListener("click", () => downloadCsv(`${detail.name}-profile.csv`, profile));
+  const previewButton = $("#export-preview");
+  if (previewButton) previewButton.addEventListener("click", () => downloadCsv(`${detail.name}-preview.csv`, detail.preview || []));
+}
+function toCsv(rows) {
+  if (!rows || !rows.length) return "";
+  const columns = Object.keys(rows[0]);
+  const cell = (value) => {
+    const text = value === null || value === undefined ? "" : String(value);
+    return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  };
+  return [columns.map(cell).join(","), ...rows.map((row) => columns.map((column) => cell(row[column])).join(","))].join("\r\n");
+}
+function downloadCsv(filename, rows) {
+  const csv = toCsv(rows);
+  if (!csv) { showToast("داده‌ای برای خروجی نیست"); return; }
+  // BOM باعث می‌شود اکسل فارسی را درست نشان دهد.
+  const blob = new Blob(["﻿" + csv], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
 function renderTable(rows) { const columns = Object.keys(rows[0]); return `<table class="data-table"><thead><tr>${columns.map((column) => `<th>${escapeHtml(column)}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${columns.map((column) => `<td>${escapeHtml(formatCell(row[column]))}</td>`).join("")}</tr>`).join("")}</tbody></table>`; }
 function formatCell(value) { return typeof value === "number" ? number(value) : String(value ?? "—"); }
 let chartCounter = 0;
 function renderChart(chart, target) { if (!target || typeof Chart === "undefined") return; const canvas = document.createElement("canvas"); target.appendChild(canvas); const colors = ["#635bdf", "#16b8a6", "#f59e0b", "#ef6a6a"]; new Chart(canvas.getContext("2d"), { type: chart.type === "line" ? "line" : "bar", data: { labels: chart.labels, datasets: chart.series.map((series, index) => ({ label: series.name, data: series.data, backgroundColor: chart.type === "line" ? "transparent" : colors[index % colors.length], borderColor: colors[index % colors.length], borderWidth: 2, tension: .3 })) }, options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { labels: { color: "#718096", font: { family: "Vazirmatn" } } } }, scales: { x: { ticks: { color: "#8995a8" }, grid: { color: "#eef0f5" } }, y: { ticks: { color: "#8995a8" }, grid: { color: "#eef0f5" } } } } }); chartCounter += 1; }
 
-async function askQuestion(question) { if (!state.currentDatasetId) { showToast("ابتدا یک دیتاست اضافه کنید"); switchView("datasets"); return; } const form = $("#ask-form"); const input = $("#question-input"); input.disabled = true; $("#dashboard-chat").insertAdjacentHTML("beforeend", `<div class="msg user"><div class="bubble">${escapeHtml(question)}</div></div>`); try { const result = await api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dataset_id: state.currentDatasetId, question }) }); const content = `<div class="msg bot"><div class="msg-content"><div class="bubble">${escapeHtml(result.answer)}</div>${result.table?.length ? `<div class="response-table">${renderTable(result.table)}</div>` : ""}${result.chart ? '<div class="chart-wrap" id="answer-chart"></div>' : ""}</div></div>`; $("#dashboard-chat").insertAdjacentHTML("beforeend", content); if (result.chart) renderChart(result.chart, $("#answer-chart")); } catch (error) { $("#dashboard-chat").insertAdjacentHTML("beforeend", `<div class="msg bot"><div class="bubble">${escapeHtml(error.message)}</div></div>`); } finally { input.disabled = false; input.focus(); form.reset(); } }
+const answerTables = new Map();
+let answerCounter = 0;
+
+async function askQuestion(question) {
+  if (!state.currentDatasetId) { showToast("ابتدا یک دیتاست اضافه کنید"); switchView("datasets"); return; }
+  const form = $("#ask-form");
+  const input = $("#question-input");
+  input.disabled = true;
+  $("#dashboard-chat").insertAdjacentHTML("beforeend", `<div class="msg user"><div class="bubble">${escapeHtml(question)}</div></div>`);
+  try {
+    const result = await api("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ dataset_id: state.currentDatasetId, question }) });
+    const answerId = `answer-${++answerCounter}`;
+    if (result.table && result.table.length) answerTables.set(answerId, result.table);
+    const chips = Object.entries(result.filters || {}).map(([column, value]) => `<span class="filter-chip"><bdi>${escapeHtml(column)} = ${escapeHtml(value)}</bdi></span>`).join("");
+    const content = `<div class="msg bot" id="${answerId}"><div class="msg-content">${chips ? `<div class="filter-chips">${chips}</div>` : ""}<div class="bubble">${escapeHtml(result.answer)}</div>${result.table && result.table.length ? `<div class="response-table">${renderTable(result.table)}</div>` : ""}${result.chart ? `<div class="chart-wrap" id="${answerId}-chart"></div>` : ""}<div class="answer-actions"><button class="text-button" type="button" data-save-answer="${answerId}">ذخیره پرسش</button>${result.table && result.table.length ? `<button class="text-button" type="button" data-csv-answer="${answerId}">خروجی CSV</button>` : ""}</div></div></div>`;
+    $("#dashboard-chat").insertAdjacentHTML("beforeend", content);
+    if (result.chart) renderChart(result.chart, $(`#${answerId}-chart`));
+    const node = document.getElementById(answerId);
+    const saveButton = node && node.querySelector("[data-save-answer]");
+    if (saveButton) saveButton.addEventListener("click", () => saveQuestion(question));
+    const csvButton = node && node.querySelector("[data-csv-answer]");
+    if (csvButton) csvButton.addEventListener("click", () => downloadCsv("answer.csv", answerTables.get(answerId) || []));
+  } catch (error) {
+    $("#dashboard-chat").insertAdjacentHTML("beforeend", `<div class="msg bot"><div class="bubble">${escapeHtml(error.message)}</div></div>`);
+  } finally {
+    input.disabled = false;
+    input.focus();
+    form.reset();
+  }
+}
 async function uploadFile() { const file = el.file.files[0]; if (!file) return; el.status.textContent = "در حال بارگذاری…"; try { const formData = new FormData(); formData.append("file", file); const meta = await api("/api/datasets/upload", { method: "POST", body: formData }); el.status.textContent = `«${meta.name}» اضافه شد`; await loadDatasets(); await selectDataset(meta.id); showToast("دیتاست با موفقیت اضافه شد"); } catch (error) { el.status.textContent = error.message; el.status.className = "upload-status error"; } finally { el.file.value = ""; } }
 
 $$('[data-view]').forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));

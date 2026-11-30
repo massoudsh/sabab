@@ -92,6 +92,60 @@ def _detect_top_n(norm_question: str) -> int | None:
     return None
 
 
+def _contains_tokens(question_tokens: list[str], value_tokens: list[str]) -> bool:
+    """آیا توالی واژه‌های مقدار، به‌صورت پیوسته در سؤال آمده است؟
+
+    تطبیق واژه‌به‌واژه است، نه زیررشته، تا مثلاً مقدار «شمال» داخل «شمالی» یا
+    مقدار «کل» داخل «کلاس» به‌اشتباه فیلتر نشود.
+    """
+    size = len(value_tokens)
+    if not size:
+        return False
+    for index in range(len(question_tokens) - size + 1):
+        if question_tokens[index : index + size] == value_tokens:
+            return True
+    return False
+
+
+def _detect_filters(
+    question_tokens: list[str],
+    df: pd.DataFrame,
+    categorical_cols: list[str],
+    exclude: set[str],
+) -> dict:
+    """مقادیر دسته‌ای که کاربر در سؤال نام برده را به فیلتر تبدیل می‌کند.
+
+    معادل فیلتر تعاملی در ابزارهای BI است، اما از متن فارسی: پرسیدن
+    «مجموع فروش تهران به تفکیک محصول» فقط ردیف‌های شهر تهران را در نظر می‌گیرد.
+    """
+    column_names = {normalize(col) for col in df.columns}
+    filters: dict[str, str] = {}
+    for col in categorical_cols:
+        if col in exclude:
+            continue
+        # فهرست مقادیر را برای ستون‌های پرتنوع محدود می‌کنیم تا هزینهٔ هر سؤال کم بماند.
+        series = df[col].dropna().astype(str)
+        values = series.unique().tolist()
+        if len(values) > 500:
+            values = series.value_counts().head(500).index.tolist()
+        best = None
+        best_len = 0
+        for value in values:
+            value_tokens = normalize(value).split()
+            if not value_tokens:
+                continue
+            norm_value = " ".join(value_tokens)
+            # نام ستون یا مقدار تک‌حرفی باعث فیلتر اشتباه می‌شود.
+            if norm_value in column_names or len(norm_value) < 3:
+                continue
+            if len(norm_value) > best_len and _contains_tokens(question_tokens, value_tokens):
+                best = value
+                best_len = len(norm_value)
+        if best is not None:
+            filters[col] = best
+    return filters
+
+
 def parse_question(question: str, df: pd.DataFrame) -> ParsedIntent:
     norm_q = normalize(question)
 
@@ -105,6 +159,15 @@ def parse_question(question: str, df: pd.DataFrame) -> ParsedIntent:
 
     func = _detect_func(norm_q)
     top_n = _detect_top_n(norm_q)
+
+    # فیلترها بعد از شناسایی ستون گروه تعیین می‌شوند تا روی خودِ بُعد گروه‌بندی
+    # فیلتر تکراری اعمال نشود («فروش به تفکیک شهر» نباید روی شهر فیلتر بگذارد).
+    filters = _detect_filters(
+        norm_q.split(),
+        df,
+        categorical_cols,
+        exclude={col for col in (group_col, metric_col, date_col) if col},
+    )
 
     is_why = any(normalize(k) in norm_q for k in EXPLAIN_TRIGGER_WHY)
     is_change = any(normalize(k) in norm_q for k in EXPLAIN_TRIGGER_CHANGE)
@@ -127,6 +190,7 @@ def parse_question(question: str, df: pd.DataFrame) -> ParsedIntent:
                 metric_col=metric_col,
                 group_col=group_col,
                 date_col=date_col,
+                filters=filters,
             )
 
     if is_trend and metric_col and date_col:
@@ -135,6 +199,7 @@ def parse_question(question: str, df: pd.DataFrame) -> ParsedIntent:
             metric_col=metric_col,
             date_col=date_col,
             func=func or "sum",
+            filters=filters,
         )
 
     if group_col and metric_col:
@@ -154,6 +219,7 @@ def parse_question(question: str, df: pd.DataFrame) -> ParsedIntent:
             func=group_func,
             top_n=top_n,
             ascending=ascending,
+            filters=filters,
         )
 
     if metric_col:
@@ -161,6 +227,7 @@ def parse_question(question: str, df: pd.DataFrame) -> ParsedIntent:
             kind="aggregate",
             metric_col=metric_col,
             func=func or "sum",
+            filters=filters,
         )
 
     return ParsedIntent(

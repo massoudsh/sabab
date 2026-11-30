@@ -43,6 +43,17 @@ class AskResponse(BaseModel):
     answer: str
     table: Optional[list[dict[str, Any]]] = None
     chart: Optional[ChartData] = None
+    filters: dict[str, str] = {}
+
+
+class ColumnProfile(BaseModel):
+    name: str
+    type: str
+    null_pct: float
+    distinct: int
+    min: Optional[Any] = None
+    max: Optional[Any] = None
+    sample: list[str] = []
 
 
 class Insight(BaseModel):
@@ -79,3 +90,16 @@ class CommentCreate(BaseModel):
     author: str
     body: str
     dashboard_id: Optional[str] = None
+
+
+class SavedQuestionCreate(BaseModel):
+    dataset_id: str
+    question: str
+    note: Optional[str] = None
+
+
+class KpiTargetCreate(BaseModel):
+    dataset_id: str
+    metric_col: str
+    target: float
+    direction: str = "at_least"

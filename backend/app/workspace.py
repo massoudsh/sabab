@@ -9,7 +9,7 @@ from .datastore import DATA_DIR
 from .storage import atomic_json, locked
 
 STORE_PATH = DATA_DIR / "workspace.json"
-KINDS = ("connections", "dashboards", "alerts", "comments")
+KINDS = ("connections", "dashboards", "alerts", "comments", "saved_questions", "kpi_targets")
 
 
 def _load() -> dict[str, list[dict[str, Any]]]:
