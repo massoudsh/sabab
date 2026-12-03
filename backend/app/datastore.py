@@ -59,7 +59,7 @@ def _read_tabular(filename: str, content: bytes) -> pd.DataFrame:
     raise DatasetError("فرمت فایل پشتیبانی نمی‌شود. فقط CSV یا Excel (xlsx) مجاز است.")
 
 
-def save_upload(filename: str, content: bytes) -> dict:
+def save_upload(filename: str, content: bytes, owner_id: str | None = None) -> dict:
     if len(content) > MAX_FILE_SIZE:
         raise DatasetError("حجم فایل بیش از سقف مجاز (۲۵ مگابایت) است.")
 
@@ -95,6 +95,7 @@ def save_upload(filename: str, content: bytes) -> dict:
         "columns": list(df.columns),
         "original_rows": original_rows,
         "truncated": original_rows > MAX_ROWS,
+        "owner_id": owner_id,
     }
 
     with locked(MANIFEST_PATH):
@@ -104,9 +105,26 @@ def save_upload(filename: str, content: bytes) -> dict:
     return meta
 
 
-def list_datasets() -> list[dict]:
+def list_datasets(owner_id: str | None = None) -> list[dict]:
     manifest = _load_manifest()
-    return sorted(manifest.values(), key=lambda m: m["uploaded_at"], reverse=True)
+    items = list(manifest.values())
+    if owner_id is not None:
+        items = [meta for meta in items if meta.get("owner_id") == owner_id]
+    return sorted(items, key=lambda meta: meta["uploaded_at"], reverse=True)
+
+
+def claim_legacy_datasets(owner_id: str) -> int:
+    """دیتاست‌های بدون مالک را به نخستین حساب کاربری منتقل می‌کند."""
+    with locked(MANIFEST_PATH):
+        manifest = _load_manifest()
+        claimed = 0
+        for meta in manifest.values():
+            if not meta.get("owner_id"):
+                meta["owner_id"] = owner_id
+                claimed += 1
+        if claimed:
+            _save_manifest(manifest)
+        return claimed
 
 
 def get_meta(dataset_id: str) -> dict | None:

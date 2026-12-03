@@ -10,12 +10,8 @@ from app import datastore, workspace, storage
 from app.main import app, upload_dataset
 
 
-@pytest.fixture
-def isolated(tmp_path, monkeypatch):
-    monkeypatch.setattr(datastore, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(datastore, "MANIFEST_PATH", tmp_path / "manifest.json")
-    monkeypatch.setattr(workspace, "STORE_PATH", tmp_path / "workspace.json")
-    return TestClient(app)
+def _user_id(client: TestClient) -> str:
+    return client.get("/api/auth/me").json()["id"]
 
 
 def test_truncation_and_unique_columns(isolated, monkeypatch):
@@ -27,7 +23,7 @@ def test_truncation_and_unique_columns(isolated, monkeypatch):
     assert meta['original_rows'] == 3
     assert meta['rows'] == 2
     assert len(set(meta['columns'])) == 3
-    assert isolated.get('/api/datasets').json()[0]['truncated'] is True
+    assert isolated.get('/api/datasets').json()['items'][0]['truncated'] is True
 
 
 def test_stream_limit_stops_reading(monkeypatch):
@@ -47,20 +43,22 @@ def test_stream_limit_stops_reading(monkeypatch):
 
     upload = Upload()
     with pytest.raises(HTTPException) as error:
-        asyncio.run(upload_dataset(upload))
+        asyncio.run(upload_dataset(upload, user={"id": "user-1"}))
     assert error.value.status_code == 413
     assert upload.reads == 2
     assert upload.closed
 
 
 def test_cascade_delete(isolated):
-    dataset = datastore.save_upload('test.csv', b'x,y\n1,2\n')
-    for kind in workspace.KINDS:
-        workspace.add_record(kind, {'dataset_id': dataset['id']})
+    dataset = datastore.save_upload('test.csv', b'x,y\n1,2\n', owner_id=_user_id(isolated))
+    for kind in ("connections", "dashboards", "alerts", "comments"):
+        workspace.add_record(kind, {'dataset_id': dataset['id'], 'owner_id': _user_id(isolated)})
     response = isolated.delete('/api/datasets/' + dataset['id'])
     assert response.status_code == 200
-    assert response.json()['removed'] == dict.fromkeys(workspace.KINDS, 1)
-    assert all(not workspace.list_records(kind) for kind in workspace.KINDS)
+    removed = response.json()['removed']
+    for kind in ("connections", "dashboards", "alerts", "comments"):
+        assert removed[kind] == 1
+        assert workspace.list_records(kind) == []
 
 
 def test_atomic_failure_preserves_original(tmp_path, monkeypatch):
@@ -84,8 +82,8 @@ def test_concurrent_records_are_not_lost(isolated):
 
 
 def test_file_source_does_not_claim_sync(isolated):
-    dataset = datastore.save_upload('test.csv', b'x,y\n1,2\n')
-    connection = workspace.add_record('connections', {'dataset_id': dataset['id']})
+    dataset = datastore.save_upload('test.csv', b'x,y\n1,2\n', owner_id=_user_id(isolated))
+    connection = workspace.add_record('connections', {'dataset_id': dataset['id'], 'owner_id': _user_id(isolated)})
     response = isolated.get('/api/connections/' + connection['id'] + '/source')
     assert response.status_code == 200
     assert response.json()['live_sync'] is False

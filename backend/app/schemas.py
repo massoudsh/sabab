@@ -21,9 +21,39 @@ class DatasetDetail(DatasetMeta):
     date_columns: list[str]
 
 
+class DatasetPage(BaseModel):
+    items: list[DatasetMeta]
+    total: int
+    limit: int
+    offset: int
+
+
+class RegisterRequest(BaseModel):
+    email: str
+    name: str
+    password: str
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class UserInfo(BaseModel):
+    id: str
+    email: str
+    name: str
+
+
+class AuthResponse(BaseModel):
+    user: UserInfo
+    token: str
+
+
 class AskRequest(BaseModel):
     dataset_id: str
     question: str
+    filters: dict[str, str] = {}
 
 
 class ChartSeries(BaseModel):
@@ -44,6 +74,8 @@ class AskResponse(BaseModel):
     table: Optional[list[dict[str, Any]]] = None
     chart: Optional[ChartData] = None
     filters: dict[str, str] = {}
+    group_col: Optional[str] = None
+    metric_col: Optional[str] = None
 
 
 class ColumnProfile(BaseModel):
@@ -103,3 +135,12 @@ class KpiTargetCreate(BaseModel):
     metric_col: str
     target: float
     direction: str = "at_least"
+
+
+class MetricCreate(BaseModel):
+    name: str
+    dataset_id: str
+    metric_col: str
+    func: str = "sum"
+    group_col: Optional[str] = None
+    filters: dict[str, str] = {}

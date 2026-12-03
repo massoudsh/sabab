@@ -3,13 +3,28 @@ from __future__ import annotations
 import json
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from .datastore import DATA_DIR
 from .storage import atomic_json, locked
 
 STORE_PATH = DATA_DIR / "workspace.json"
-KINDS = ("connections", "dashboards", "alerts", "comments", "saved_questions", "kpi_targets")
+
+KINDS = (
+    "users",
+    "sessions",
+    "connections",
+    "dashboards",
+    "alerts",
+    "comments",
+    "saved_questions",
+    "kpi_targets",
+    "metrics",
+    "notifications",
+)
+
+# رکوردهایی که به یک کاربر تعلق دارند. users و sessions استثنا هستند.
+OWNED_KINDS = tuple(kind for kind in KINDS if kind not in ("users", "sessions"))
 
 
 def _load() -> dict[str, list[dict[str, Any]]]:
@@ -20,8 +35,19 @@ def _load() -> dict[str, list[dict[str, Any]]]:
     return {key: data.get(key, []) for key in KINDS}
 
 
-def list_records(kind: str) -> list[dict[str, Any]]:
-    return _load()[kind]
+def list_records(kind: str, owner_id: str | None = None) -> list[dict[str, Any]]:
+    records = _load()[kind]
+    if owner_id is None or kind not in OWNED_KINDS:
+        return records
+    return [record for record in records if record.get("owner_id") == owner_id]
+
+
+def get_record(kind: str, record_id: str) -> dict[str, Any] | None:
+    return next((record for record in _load()[kind] if record["id"] == record_id), None)
+
+
+def find_record(kind: str, predicate: Callable[[dict[str, Any]], bool]) -> dict[str, Any] | None:
+    return next((record for record in _load()[kind] if predicate(record)), None)
 
 
 def add_record(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -59,9 +85,24 @@ def delete_dataset_records(dataset_id: str) -> dict[str, int]:
     with locked(STORE_PATH):
         data = _load()
         removed = {}
-        for kind in KINDS:
+        for kind in OWNED_KINDS:
             original = len(data[kind])
-            data[kind] = [record for record in data[kind] if record["dataset_id"] != dataset_id]
+            data[kind] = [record for record in data[kind] if record.get("dataset_id") != dataset_id]
             removed[kind] = original - len(data[kind])
         atomic_json(STORE_PATH, data)
         return removed
+
+
+def claim_legacy_records(owner_id: str) -> int:
+    """رکوردهای بدون مالک (پیش از فعال‌شدن احراز هویت) را به یک کاربر می‌سپارد."""
+    with locked(STORE_PATH):
+        data = _load()
+        claimed = 0
+        for kind in OWNED_KINDS:
+            for record in data[kind]:
+                if not record.get("owner_id"):
+                    record["owner_id"] = owner_id
+                    claimed += 1
+        if claimed:
+            atomic_json(STORE_PATH, data)
+        return claimed

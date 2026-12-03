@@ -1,35 +1,55 @@
 from __future__ import annotations
 
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import analytics, datastore, insights, nlu, workspace
+from . import analytics, auth, datastore, insights, metrics, nlu, scheduler, workspace
 from .schemas import (
     AlertCreate,
     AskRequest,
     AskResponse,
+    AuthResponse,
     ColumnProfile,
     CommentCreate,
     ConnectionCreate,
     DashboardCreate,
     DatasetDetail,
     DatasetMeta,
+    DatasetPage,
     Insight,
     KpiTargetCreate,
+    LoginRequest,
+    MetricCreate,
+    RegisterRequest,
     SavedQuestionCreate,
+    UserInfo,
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
 LANDING_DIR = Path(__file__).resolve().parent.parent.parent / "landing"
 
+PUBLIC_API_PATHS = {"/api/health", "/api/auth/register", "/api/auth/login"}
+MAX_PAGE_SIZE = 200
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    scheduler.start()
+    yield
+    scheduler.stop()
+
+
 app = FastAPI(
     title="چرا (Chera) — AI Data-to-Decision Copilot",
     description="MVP بک‌اند: آپلود CSV/Excel و پاسخ به سؤال فارسی درباره‌ی داده.",
     version="0.1.0",
+    lifespan=lifespan,
 )
 
 # فرانت‌اند از همین اپ سرو می‌شود؛ پس به CORS نیاز ندارد. فقط اگر می‌خواهید
@@ -41,8 +61,37 @@ if ALLOWED_ORIGINS:
         CORSMiddleware,
         allow_origins=ALLOWED_ORIGINS,
         allow_methods=["GET", "POST", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "Authorization"],
     )
+
+
+def _bearer_token(request: Request) -> str | None:
+    header = request.headers.get("Authorization", "")
+    if header.lower().startswith("bearer "):
+        return header[7:].strip()
+    return None
+
+
+@app.middleware("http")
+async def require_session(request: Request, call_next):
+    """همهٔ مسیرهای API به‌جز مسیرهای عمومی نیازمند نشست معتبر هستند."""
+    path = request.url.path
+    if path.startswith("/api/") and path not in PUBLIC_API_PATHS and request.method != "OPTIONS":
+        user = auth.user_for_token(_bearer_token(request))
+        if not user:
+            return JSONResponse(status_code=401, content={"detail": "برای دسترسی باید وارد شوید."})
+        request.state.user = user
+    return await call_next(request)
+
+
+def current_user(request: Request) -> dict:
+    user = getattr(request.state, "user", None)
+    if not user:
+        raise HTTPException(status_code=401, detail="برای دسترسی باید وارد شوید.")
+    return user
+
+
+User = Depends(current_user)
 
 
 @app.get("/api/health")
@@ -50,90 +99,212 @@ def health():
     return {"status": "ok"}
 
 
-def _require_dataset(dataset_id: str) -> tuple[dict, object]:
+# ---------------------------------------------------------------- auth
+
+
+@app.post("/api/auth/register", response_model=AuthResponse)
+def register(payload: RegisterRequest):
+    try:
+        user, token = auth.register(payload.email, payload.name, payload.password)
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"user": auth.public_user(user), "token": token}
+
+
+@app.post("/api/auth/login", response_model=AuthResponse)
+def login(payload: LoginRequest):
+    try:
+        user, token = auth.authenticate(payload.email, payload.password)
+    except auth.AuthError as exc:
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+    return {"user": auth.public_user(user), "token": token}
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request):
+    auth.logout(_bearer_token(request))
+    return {"ok": True}
+
+
+@app.get("/api/auth/me", response_model=UserInfo)
+def me(user: dict = User):
+    return auth.public_user(user)
+
+
+# ---------------------------------------------------------------- ownership helpers
+
+
+def _require_dataset(dataset_id: str, user: dict) -> tuple[dict, object]:
     meta = datastore.get_meta(dataset_id)
-    if not meta:
+    if not meta or meta.get("owner_id") != user["id"]:
         raise HTTPException(status_code=404, detail="دیتاست پیدا نشد.")
     return meta, datastore.load_dataframe(dataset_id)
 
 
+def _require_record(kind: str, record_id: str, user: dict) -> dict:
+    record = workspace.get_record(kind, record_id)
+    if not record or record.get("owner_id") != user["id"]:
+        raise HTTPException(status_code=404, detail="مورد پیدا نشد.")
+    return record
+
+
+# ---------------------------------------------------------------- connections
+
+
 @app.get("/api/connections")
-def list_connections():
-    return workspace.list_records("connections")
+def list_connections(user: dict = User):
+    return workspace.list_records("connections", user["id"])
 
 
 @app.post("/api/connections")
-def create_connection(payload: ConnectionCreate):
-    meta = datastore.get_meta(payload.dataset_id)
-    if not meta:
-        raise HTTPException(status_code=404, detail="دیتاست پیدا نشد.")
-    return workspace.add_record("connections", payload.model_dump())
+def create_connection(payload: ConnectionCreate, user: dict = User):
+    _require_dataset(payload.dataset_id, user)
+    return workspace.add_record("connections", {**payload.model_dump(), "owner_id": user["id"]})
 
 
 @app.get("/api/connections/{connection_id}/source")
-def get_connection_source(connection_id: str):
-    connection = next((item for item in workspace.list_records("connections") if item["id"] == connection_id), None)
-    if not connection:
-        raise HTTPException(status_code=404, detail="اتصال پیدا نشد.")
+def get_connection_source(connection_id: str, user: dict = User):
+    connection = _require_record("connections", connection_id, user)
     meta = datastore.get_meta(connection["dataset_id"])
-    if not meta:
+    if not meta or meta.get("owner_id") != user["id"]:
         raise HTTPException(status_code=404, detail="دیتاست منبع پیدا نشد.")
     return {"connection": connection, "uploaded_at": meta["uploaded_at"], "rows": meta["rows"], "live_sync": False}
 
 
+# ---------------------------------------------------------------- dashboards
+
+
 @app.get("/api/dashboards")
-def list_dashboards():
-    return workspace.list_records("dashboards")
+def list_dashboards(user: dict = User):
+    return workspace.list_records("dashboards", user["id"])
 
 
 @app.post("/api/dashboards")
-def create_dashboard(payload: DashboardCreate):
-    _require_dataset(payload.dataset_id)
-    return workspace.add_record("dashboards", payload.model_dump())
+def create_dashboard(payload: DashboardCreate, user: dict = User):
+    _require_dataset(payload.dataset_id, user)
+    return workspace.add_record("dashboards", {**payload.model_dump(), "owner_id": user["id"]})
 
 
 @app.delete("/api/dashboards/{dashboard_id}")
-def delete_dashboard(dashboard_id: str):
-    if not workspace.delete_record("dashboards", dashboard_id):
-        raise HTTPException(status_code=404, detail="داشبورد پیدا نشد.")
+def delete_dashboard(dashboard_id: str, user: dict = User):
+    _require_record("dashboards", dashboard_id, user)
+    workspace.delete_record("dashboards", dashboard_id)
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- alerts
+
+
+def _alert_view(alert: dict, user: dict) -> dict:
+    try:
+        _, df = _require_dataset(alert["dataset_id"], user)
+        value = analytics.aggregate_column(df, alert["metric_col"], "mean")
+        triggered = value is not None and (
+            (alert["direction"] == "below" and value < alert["threshold"])
+            or (alert["direction"] == "above" and value > alert["threshold"])
+        )
+        return {**alert, "current_value": value, "triggered": triggered}
+    except (KeyError, datastore.DatasetError, HTTPException):
+        return {**alert, "current_value": None, "triggered": False}
+
+
 @app.get("/api/alerts")
-def list_alerts():
-    alerts = []
-    for alert in workspace.list_records("alerts"):
-        try:
-            _, df = _require_dataset(alert["dataset_id"])
-            value = analytics.aggregate_column(df, alert["metric_col"], "mean")
-            triggered = value is not None and ((alert["direction"] == "below" and value < alert["threshold"]) or (alert["direction"] == "above" and value > alert["threshold"]))
-            alerts.append({**alert, "current_value": value, "triggered": triggered})
-        except (KeyError, datastore.DatasetError, HTTPException):
-            alerts.append({**alert, "current_value": None, "triggered": False})
-    return alerts
+def list_alerts(user: dict = User):
+    return [_alert_view(alert, user) for alert in workspace.list_records("alerts", user["id"])]
 
 
 @app.post("/api/alerts")
-def create_alert(payload: AlertCreate):
-    _, df = _require_dataset(payload.dataset_id)
+def create_alert(payload: AlertCreate, user: dict = User):
+    _, df = _require_dataset(payload.dataset_id, user)
     if payload.metric_col not in analytics.numeric_columns(df):
         raise HTTPException(status_code=400, detail="ستون هشدار باید عددی باشد.")
     if payload.direction not in ("below", "above"):
         raise HTTPException(status_code=400, detail="جهت هشدار باید above یا below باشد.")
-    return workspace.add_record("alerts", payload.model_dump())
+    return workspace.add_record("alerts", {**payload.model_dump(), "owner_id": user["id"], "notified": False})
 
 
 @app.delete("/api/alerts/{alert_id}")
-def delete_alert(alert_id: str):
-    if not workspace.delete_record("alerts", alert_id):
-        raise HTTPException(status_code=404, detail="هشدار پیدا نشد.")
+def delete_alert(alert_id: str, user: dict = User):
+    _require_record("alerts", alert_id, user)
+    workspace.delete_record("alerts", alert_id)
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- notifications
+
+
+@app.get("/api/notifications")
+def list_notifications(user: dict = User):
+    return workspace.list_records("notifications", user["id"])
+
+
+@app.post("/api/notifications/{notification_id}/read")
+def mark_notification_read(notification_id: str, user: dict = User):
+    _require_record("notifications", notification_id, user)
+    workspace.update_record("notifications", notification_id, {"read": True})
+    return {"ok": True}
+
+
+@app.post("/api/notifications/read-all")
+def mark_all_notifications_read(user: dict = User):
+    for notification in workspace.list_records("notifications", user["id"]):
+        if not notification.get("read"):
+            workspace.update_record("notifications", notification["id"], {"read": True})
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- metrics (semantic layer)
+
+
+def _metric_view(record: dict) -> dict:
+    return {**record, "description": metrics.describe(record)}
+
+
+@app.get("/api/metrics")
+def list_metrics(dataset_id: str | None = None, user: dict = User):
+    records = workspace.list_records("metrics", user["id"])
+    if dataset_id:
+        records = [record for record in records if record["dataset_id"] == dataset_id]
+    return [_metric_view(record) for record in records]
+
+
+@app.post("/api/metrics")
+def create_metric(payload: MetricCreate, user: dict = User):
+    _, df = _require_dataset(payload.dataset_id, user)
+    definition = payload.model_dump()
+    if not payload.name.strip():
+        raise HTTPException(status_code=400, detail="نام سنجه الزامی است.")
+    try:
+        metrics.validate(df, definition)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _metric_view(workspace.add_record("metrics", {**definition, "name": payload.name.strip(), "owner_id": user["id"]}))
+
+
+@app.delete("/api/metrics/{metric_id}")
+def delete_metric(metric_id: str, user: dict = User):
+    _require_record("metrics", metric_id, user)
+    workspace.delete_record("metrics", metric_id)
+    return {"ok": True}
+
+
+@app.get("/api/metrics/{metric_id}/evaluate")
+def evaluate_metric(metric_id: str, user: dict = User):
+    record = _require_record("metrics", metric_id, user)
+    _, df = _require_dataset(record["dataset_id"], user)
+    result = metrics.evaluate(df, record)
+    if not result["ok"]:
+        raise HTTPException(status_code=400, detail=result["reason"])
+    return {**result, "definition": _metric_view(record)}
+
+
+# ---------------------------------------------------------------- KPIs and profile
+
+
 @app.get("/api/datasets/{dataset_id}/kpis")
-def get_kpis(dataset_id: str):
-    _, df = _require_dataset(dataset_id)
-    targets = {record["metric_col"]: record for record in workspace.list_records("kpi_targets") if record["dataset_id"] == dataset_id}
+def get_kpis(dataset_id: str, user: dict = User):
+    _, df = _require_dataset(dataset_id, user)
+    targets = {record["metric_col"]: record for record in workspace.list_records("kpi_targets", user["id"]) if record["dataset_id"] == dataset_id}
     cards = []
     for column in analytics.numeric_columns(df)[:8]:
         value = analytics.aggregate_column(df, column, "sum")
@@ -151,65 +322,71 @@ def get_kpis(dataset_id: str):
 
 
 @app.get("/api/datasets/{dataset_id}/profile", response_model=list[ColumnProfile])
-def get_profile(dataset_id: str):
-    _, df = _require_dataset(dataset_id)
+def get_profile(dataset_id: str, user: dict = User):
+    _, df = _require_dataset(dataset_id, user)
     return analytics.profile_columns(df)
 
 
 @app.get("/api/kpi-targets")
-def list_kpi_targets(dataset_id: str | None = None):
-    records = workspace.list_records("kpi_targets")
+def list_kpi_targets(dataset_id: str | None = None, user: dict = User):
+    records = workspace.list_records("kpi_targets", user["id"])
     return [record for record in records if not dataset_id or record["dataset_id"] == dataset_id]
 
 
 @app.post("/api/kpi-targets")
-def create_kpi_target(payload: KpiTargetCreate):
-    _, df = _require_dataset(payload.dataset_id)
+def create_kpi_target(payload: KpiTargetCreate, user: dict = User):
+    _, df = _require_dataset(payload.dataset_id, user)
     if payload.metric_col not in analytics.numeric_columns(df):
         raise HTTPException(status_code=400, detail="ستون هدف باید عددی باشد.")
     if payload.direction not in ("at_least", "at_most"):
         raise HTTPException(status_code=400, detail="جهت هدف باید at_least یا at_most باشد.")
     existing = next(
-        (record for record in workspace.list_records("kpi_targets")
+        (record for record in workspace.list_records("kpi_targets", user["id"])
          if record["dataset_id"] == payload.dataset_id and record["metric_col"] == payload.metric_col),
         None,
     )
     if existing:
         return workspace.update_record("kpi_targets", existing["id"], payload.model_dump()) or existing
-    return workspace.add_record("kpi_targets", payload.model_dump())
+    return workspace.add_record("kpi_targets", {**payload.model_dump(), "owner_id": user["id"]})
 
 
 @app.delete("/api/kpi-targets/{target_id}")
-def delete_kpi_target(target_id: str):
-    if not workspace.delete_record("kpi_targets", target_id):
-        raise HTTPException(status_code=404, detail="هدف پیدا نشد.")
+def delete_kpi_target(target_id: str, user: dict = User):
+    _require_record("kpi_targets", target_id, user)
+    workspace.delete_record("kpi_targets", target_id)
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- saved questions
+
+
 @app.get("/api/saved-questions")
-def list_saved_questions(dataset_id: str | None = None):
-    records = workspace.list_records("saved_questions")
+def list_saved_questions(dataset_id: str | None = None, user: dict = User):
+    records = workspace.list_records("saved_questions", user["id"])
     return [record for record in records if not dataset_id or record["dataset_id"] == dataset_id]
 
 
 @app.post("/api/saved-questions")
-def create_saved_question(payload: SavedQuestionCreate):
-    _require_dataset(payload.dataset_id)
+def create_saved_question(payload: SavedQuestionCreate, user: dict = User):
+    _require_dataset(payload.dataset_id, user)
     if not payload.question.strip():
         raise HTTPException(status_code=400, detail="متن پرسش نمی‌تواند خالی باشد.")
-    return workspace.add_record("saved_questions", {**payload.model_dump(), "question": payload.question.strip()})
+    return workspace.add_record("saved_questions", {**payload.model_dump(), "question": payload.question.strip(), "owner_id": user["id"]})
 
 
 @app.delete("/api/saved-questions/{question_id}")
-def delete_saved_question(question_id: str):
-    if not workspace.delete_record("saved_questions", question_id):
-        raise HTTPException(status_code=404, detail="پرسش ذخیره‌شده پیدا نشد.")
+def delete_saved_question(question_id: str, user: dict = User):
+    _require_record("saved_questions", question_id, user)
+    workspace.delete_record("saved_questions", question_id)
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- forecast and comments
+
+
 @app.get("/api/datasets/{dataset_id}/forecast")
-def forecast(dataset_id: str, metric_col: str, date_col: str, periods: int = 3):
-    _, df = _require_dataset(dataset_id)
+def forecast(dataset_id: str, metric_col: str, date_col: str, periods: int = 3, user: dict = User):
+    _, df = _require_dataset(dataset_id, user)
     if periods < 1 or periods > 12:
         raise HTTPException(status_code=400, detail="تعداد دوره‌های پیش‌بینی باید بین ۱ تا ۱۲ باشد.")
     result = analytics.forecast_by_period(df, metric_col, date_col, periods)
@@ -219,21 +396,24 @@ def forecast(dataset_id: str, metric_col: str, date_col: str, periods: int = 3):
 
 
 @app.get("/api/comments")
-def list_comments(dataset_id: str | None = None):
-    comments = workspace.list_records("comments")
+def list_comments(dataset_id: str | None = None, user: dict = User):
+    comments = workspace.list_records("comments", user["id"])
     return [comment for comment in comments if not dataset_id or comment["dataset_id"] == dataset_id]
 
 
 @app.post("/api/comments")
-def create_comment(payload: CommentCreate):
-    _require_dataset(payload.dataset_id)
+def create_comment(payload: CommentCreate, user: dict = User):
+    _require_dataset(payload.dataset_id, user)
     if not payload.body.strip() or not payload.author.strip():
         raise HTTPException(status_code=400, detail="نام و متن کامنت الزامی است.")
-    return workspace.add_record("comments", {**payload.model_dump(), "body": payload.body.strip(), "author": payload.author.strip()})
+    return workspace.add_record("comments", {**payload.model_dump(), "body": payload.body.strip(), "author": payload.author.strip(), "owner_id": user["id"]})
+
+
+# ---------------------------------------------------------------- datasets
 
 
 @app.post("/api/datasets/upload", response_model=DatasetMeta)
-async def upload_dataset(file: UploadFile = File(...)):
+async def upload_dataset(file: UploadFile = File(...), user: dict = User):
     content = bytearray()
     try:
         while chunk := await file.read(1024 * 1024):
@@ -243,38 +423,36 @@ async def upload_dataset(file: UploadFile = File(...)):
     finally:
         await file.close()
     try:
-        meta = datastore.save_upload(file.filename or "upload", content)
+        meta = datastore.save_upload(file.filename or "upload", content, owner_id=user["id"])
     except datastore.DatasetError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return meta
 
 
-@app.get("/api/datasets", response_model=list[DatasetMeta])
-def list_datasets():
-    return datastore.list_datasets()
+@app.get("/api/datasets", response_model=DatasetPage)
+def list_datasets(limit: int = 50, offset: int = 0, user: dict = User):
+    limit = max(1, min(limit, MAX_PAGE_SIZE))
+    offset = max(0, offset)
+    datasets = datastore.list_datasets(user["id"])
+    return {"items": datasets[offset : offset + limit], "total": len(datasets), "limit": limit, "offset": offset}
 
 
 @app.get("/api/datasets/{dataset_id}", response_model=DatasetDetail)
-def get_dataset(dataset_id: str):
-    meta = datastore.get_meta(dataset_id)
-    if not meta:
-        raise HTTPException(status_code=404, detail="دیتاست پیدا نشد.")
-    df = datastore.load_dataframe(dataset_id)
+def get_dataset(dataset_id: str, user: dict = User):
+    meta, df = _require_dataset(dataset_id, user)
     desc = analytics.describe(df)
     return {**meta, "preview": desc["preview"], "numeric_columns": desc["numeric_columns"], "date_columns": desc["date_columns"]}
 
 
 @app.get("/api/datasets/{dataset_id}/insights", response_model=list[Insight])
-def get_insights(dataset_id: str):
-    meta = datastore.get_meta(dataset_id)
-    if not meta:
-        raise HTTPException(status_code=404, detail="دیتاست پیدا نشد.")
-    df = datastore.load_dataframe(dataset_id)
+def get_insights(dataset_id: str, user: dict = User):
+    _, df = _require_dataset(dataset_id, user)
     return insights.generate_insights(df)
 
 
 @app.delete("/api/datasets/{dataset_id}")
-def delete_dataset(dataset_id: str):
+def delete_dataset(dataset_id: str, user: dict = User):
+    _require_dataset(dataset_id, user)
     try:
         datastore.delete_dataset(dataset_id)
     except datastore.DatasetError as exc:
@@ -282,24 +460,32 @@ def delete_dataset(dataset_id: str):
     return {"ok": True, "removed": workspace.delete_dataset_records(dataset_id)}
 
 
+# ---------------------------------------------------------------- ask
+
+
 def _ask_response(parsed, **payload) -> AskResponse:
     """پاسخ سؤال را با فیلترهای شناسایی‌شده می‌سازد تا کلاینت بتواند آن‌ها را نشان دهد."""
-    return AskResponse(filters=getattr(parsed, "filters", None) or {}, **payload)
+    return AskResponse(
+        filters=getattr(parsed, "filters", None) or {},
+        group_col=getattr(parsed, "group_col", None),
+        metric_col=getattr(parsed, "metric_col", None),
+        **payload,
+    )
 
 
 @app.post("/api/ask", response_model=AskResponse)
-def ask(payload: AskRequest):
-    meta = datastore.get_meta(payload.dataset_id)
-    if not meta:
-        raise HTTPException(status_code=404, detail="دیتاست پیدا نشد.")
+def ask(payload: AskRequest, user: dict = User):
     if not payload.question or not payload.question.strip():
         raise HTTPException(status_code=400, detail="سؤال نمی‌تواند خالی باشد.")
 
-    df = datastore.load_dataframe(payload.dataset_id)
+    _, df = _require_dataset(payload.dataset_id, user)
     intent = nlu.parse_question(payload.question, df)
 
-    # فیلترهای استخراج‌شده از متن سؤال (مثلاً «فروش تهران») پیش از هر تحلیلی
-    # اعمال می‌شوند تا همهٔ intentها یک‌جور رفتار کنند.
+    # فیلترهای صریح (مثلاً از کلیک روی نمودار) بر فیلترهای استخراج‌شده از متن
+    # اولویت دارند؛ سپس همهٔ فیلترها پیش از هر تحلیلی اعمال می‌شوند.
+    if payload.filters:
+        intent.filters = {**intent.filters, **payload.filters}
+
     if intent.filters:
         df = analytics.apply_filters(df, intent.filters)
         if df.empty:
@@ -374,7 +560,6 @@ def ask(payload: AskRequest):
             answer = f"روند {label} «{intent.metric_col}» محاسبه شد."
         return _ask_response(intent, ok=True, intent=intent.kind, answer=answer, chart=result)
 
-    # fallback
     desc = analytics.describe(df)
     cols = "، ".join(desc["columns"])
     answer = (
