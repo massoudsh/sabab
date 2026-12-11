@@ -15,6 +15,7 @@ from . import (
     analytics,
     audit,
     auth,
+    charts,
     connectors,
     datastore,
     demo,
@@ -32,6 +33,7 @@ from .schemas import (
     AskRequest,
     AskResponse,
     AuthResponse,
+    ChartOption,
     ChatHistoryPage,
     ColumnProfile,
     CommentCreate,
@@ -51,6 +53,7 @@ from .schemas import (
     RoleUpdate,
     SavedQuestionCreate,
     UserInfo,
+    VizData,
     WorkspaceInfo,
 )
 
@@ -596,6 +599,36 @@ def get_kpis(dataset_id: str, user: dict = User):
 def get_profile(dataset_id: str, user: dict = User):
     _, df = _require_dataset(dataset_id, user)
     return analytics.profile_columns(df)
+
+
+@app.get("/api/datasets/{dataset_id}/chart-options", response_model=list[ChartOption])
+def chart_options(dataset_id: str, user: dict = User):
+    """نمودارهای پیشنهادی بر اساس نوع ستون‌های همین دیتاست."""
+    _, df = _require_dataset(dataset_id, user)
+    return charts.options(df)
+
+
+@app.get("/api/datasets/{dataset_id}/chart", response_model=VizData)
+def build_chart(
+    dataset_id: str,
+    kind: str = "auto",
+    x: str | None = None,
+    y: str | None = None,
+    agg: str = "sum",
+    bins: int = charts.DEFAULT_BINS,
+    user: dict = User,
+):
+    _, df = _require_dataset(dataset_id, user)
+    try:
+        if kind == "auto":
+            options = charts.options(df)
+            if not options:
+                raise charts.ChartError("برای این دیتاست نمودار مناسبی پیدا نشد.")
+            choice = options[0]
+            return charts.build(df, choice["kind"], choice["x"], choice["y"], agg, bins)
+        return charts.build(df, kind, x, y, agg, bins)
+    except charts.ChartError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/datasets/{dataset_id}/forecast")

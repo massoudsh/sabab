@@ -198,3 +198,29 @@ class MetricCreate(BaseModel):
     func: str = "sum"
     group_col: str | None = None
     filters: dict[str, str] = {}
+
+
+class VizPoint(BaseModel):
+    x: float
+    y: float
+
+
+class VizData(BaseModel):
+    type: str
+    labels: list[str] = []
+    values: list[float] = []
+    shares: list[float] = []
+    points: list[VizPoint] = []
+    x_label: str | None = None
+    y_label: str | None = None
+    title: str = ""
+    note: str | None = None
+
+
+class ChartOption(BaseModel):
+    id: str
+    kind: str
+    x: str
+    y: str | None = None
+    title: str
+    reason: str

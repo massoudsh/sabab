@@ -16,9 +16,10 @@ const state = {
   dashboards: [], savedQuestions: [], metrics: [], notifications: [], profile: [],
   datasets: [], datasetTotal: 0, page: 1, demo: false,
   chatHistory: [], workspace: null, llm: null, insightConfig: null,
+  vizOptions: [], vizKinds: {}, vizData: {},
 };
 
-const titles = { dashboard: "نمای کلی", datasets: "دیتاست‌ها", insights: "بینش‌ها", reports: "گزارش‌ها", settings: "تنظیمات" };
+const titles = { dashboard: "نمای کلی", datasets: "دیتاست‌ها", insights: "بینش‌ها", viz: "نمودارها", reports: "گزارش‌ها", settings: "تنظیمات" };
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const el = { file: $("#file-input"), status: $("#upload-status"), list: $("#dataset-list"), count: $("#dataset-count"), toast: $("#toast") };
@@ -161,6 +162,7 @@ function showView(view) {
   $("#current-section").textContent = titles[view];
   if (view === "datasets") renderDatasetsTable();
   if (view === "insights") renderInsightsPage();
+  if (view === "viz") renderVizPage();
   if (view === "reports") renderReport();
   const heading = $("#page-title");
   if (heading) heading.setAttribute("tabindex", "-1");
@@ -225,6 +227,246 @@ function renderChart(chart, target, options = {}) {
   });
   chartInstances.add(instance);
   return instance;
+}
+
+// ---------------------------------------------------------------- visualisations (glass / 3D)
+
+const VIZ_PALETTE = ["#7C5CFF", "#00D4B5", "#FF9F43", "#FF6B9D", "#4CC9F0", "#F72585", "#8AC926", "#FFBE0B"];
+
+const glassChartPlugin = {
+  id: "glassDepth",
+  beforeDatasetDraw(chart) {
+    const { ctx } = chart;
+    ctx.save();
+    ctx.shadowColor = "rgba(70, 60, 170, 0.25)";
+    ctx.shadowBlur = 16;
+    ctx.shadowOffsetY = 7;
+  },
+  afterDatasetDraw(chart, args) {
+    const { ctx } = chart;
+    ctx.restore();
+    // درخشش شیشه‌ای: قوس روشن روی حلقهٔ نمودار دایره‌ای
+    if (!["doughnut", "pie"].includes(chart.config.type)) return;
+    const meta = chart.getDatasetMeta(args.index);
+    const element = meta.data[0];
+    if (!element) return;
+    const { x, y, outerRadius, innerRadius } = element;
+    if (!outerRadius) return;
+    const gradient = ctx.createRadialGradient(x, y, innerRadius || outerRadius * 0.55, x, y, outerRadius);
+    gradient.addColorStop(0, "rgba(255,255,255,0.00)");
+    gradient.addColorStop(0.85, "rgba(255,255,255,0.06)");
+    gradient.addColorStop(1, "rgba(255,255,255,0.36)");
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(x, y, outerRadius, 0, Math.PI * 2);
+    ctx.fillStyle = gradient;
+    ctx.fill();
+    ctx.restore();
+  },
+};
+
+if (typeof Chart !== "undefined") Chart.register(glassChartPlugin);
+
+function vizGradient(ctx, area, hex) {
+  const bottom = area && area.bottom ? area.bottom : 200;
+  const top = area && area.top ? area.top : 0;
+  const fade = (alpha) => {
+    const value = parseInt(hex.slice(1), 16);
+    return `rgba(${(value >> 16) & 255}, ${(value >> 8) & 255}, ${value & 255}, ${alpha})`;
+  };
+  const gradient = ctx.createLinearGradient(0, top, 0, bottom);
+  gradient.addColorStop(0, fade(0.95));
+  gradient.addColorStop(0.55, fade(0.78));
+  gradient.addColorStop(1, fade(0.55));
+  return gradient;
+}
+
+function glassTooltip() {
+  return {
+    backgroundColor: "rgba(24, 28, 42, 0.82)",
+    padding: 12,
+    cornerRadius: 12,
+    titleFont: { family: "Vazirmatn", size: 12 },
+    bodyFont: { family: "Vazirmatn", size: 12 },
+    displayColors: true,
+    boxPadding: 5,
+    callbacks: {
+      label: (context) => {
+        const value = context.parsed && typeof context.parsed === "object" ? context.parsed.y : context.parsed;
+        return ` ${context.dataset.label || context.label}: ${number(value)}`;
+      },
+    },
+  };
+}
+
+function renderVizChart(viz, target) {
+  if (!target || typeof Chart === "undefined") return null;
+  target.innerHTML = "";
+  const canvas = document.createElement("canvas");
+  target.appendChild(canvas);
+  const ctx = canvas.getContext("2d");
+
+  const baseOptions = {
+    responsive: true,
+    maintainAspectRatio: false,
+    animation: settings.reduceMotion ? false : { duration: 650, easing: "easeOutQuart" },
+    plugins: { legend: { labels: { color: "#5a6478", font: { family: "Vazirmatn", size: 11 }, boxWidth: 12, usePointStyle: true, pointStyle: "circle" } }, tooltip: glassTooltip() },
+  };
+
+  let config;
+  if (viz.type === "pie") {
+    config = {
+      type: "doughnut",
+      data: {
+        labels: viz.labels,
+        datasets: [{
+          data: viz.values,
+          backgroundColor: viz.labels.map((_, index) => VIZ_PALETTE[index % VIZ_PALETTE.length]),
+          borderColor: "rgba(255, 255, 255, 0.72)",
+          borderWidth: 4,
+          hoverOffset: 16,
+          spacing: 2,
+        }],
+      },
+      options: { ...baseOptions, cutout: "62%", plugins: { ...baseOptions.plugins, legend: { ...baseOptions.plugins.legend, position: "left" } } },
+    };
+  } else if (viz.type === "scatter") {
+    config = {
+      type: "scatter",
+      data: {
+        datasets: [{
+          label: `${viz.y_label} / ${viz.x_label}`,
+          data: viz.points,
+          backgroundColor: "rgba(124, 92, 255, 0.55)",
+          borderColor: "#7C5CFF",
+          borderWidth: 2,
+          pointRadius: 7,
+          pointHoverRadius: 12,
+          pointBorderColor: "rgba(255,255,255,0.85)",
+          pointBorderWidth: 2,
+        }],
+      },
+      options: {
+        ...baseOptions,
+        plugins: { ...baseOptions.plugins, legend: { display: false } },
+        scales: {
+          x: { title: { display: true, text: viz.x_label, color: "#8995a8", font: { family: "Vazirmatn", size: 10 } }, ticks: { color: "#8995a8" }, grid: { color: "rgba(140,150,175,0.16)" } },
+          y: { title: { display: true, text: viz.y_label, color: "#8995a8", font: { family: "Vazirmatn", size: 10 } }, ticks: { color: "#8995a8" }, grid: { color: "rgba(140,150,175,0.16)" } },
+        },
+      },
+    };
+  } else {
+    const horizontal = viz.type === "bar" && viz.labels.length > 9;
+    config = {
+      type: "bar",
+      data: {
+        labels: viz.labels,
+        datasets: [{
+          label: viz.y_label || "مقدار",
+          data: viz.values,
+          backgroundColor: (context) => {
+            const { chart } = context;
+            const color = VIZ_PALETTE[context.dataIndex % VIZ_PALETTE.length];
+            return vizGradient(chart.ctx, chart.chartArea, color);
+          },
+          hoverBackgroundColor: (context) => VIZ_PALETTE[context.dataIndex % VIZ_PALETTE.length],
+          borderRadius: 14,
+          borderSkipped: false,
+          maxBarThickness: 46,
+        }],
+      },
+      options: {
+        ...baseOptions,
+        indexAxis: horizontal ? "y" : "x",
+        plugins: { ...baseOptions.plugins, legend: { display: false } },
+        scales: {
+          x: { ticks: { color: "#8995a8", font: { family: "Vazirmatn", size: 10 } }, grid: { color: "rgba(140,150,175,0.14)", drawTicks: false } },
+          y: { ticks: { color: "#8995a8", font: { family: "Vazirmatn", size: 10 } }, grid: { color: "rgba(140,150,175,0.14)", drawTicks: false }, beginAtZero: true },
+        },
+      },
+    };
+  }
+
+  const instance = new Chart(ctx, config);
+  chartInstances.add(instance);
+  return instance;
+}
+
+function vizApplicableKinds(option) {
+  const detail = state.currentDetail;
+  if (!detail) return [option.kind];
+  const numeric = new Set(detail.numeric_columns || []);
+  const dates = new Set(detail.date_columns || []);
+  const categorical = new Set((detail.columns || []).filter((col) => !numeric.has(col) && !dates.has(col)));
+  const kinds = [];
+  if (categorical.has(option.x) && numeric.has(option.y)) kinds.push("bar", "pie");
+  if (numeric.has(option.x) && !option.y) kinds.push("histogram");
+  if (numeric.has(option.x) && option.y && numeric.has(option.y)) kinds.push("scatter");
+  return kinds.length ? kinds : [option.kind];
+}
+
+const VIZ_KIND_LABEL = { pie: "دایره‌ای", bar: "میله‌ای", histogram: "هیستوگرام", scatter: "پراکنده" };
+
+function fillVizSelect() {
+  const select = $("#viz-dataset-select");
+  if (!select) return;
+  select.innerHTML = state.datasets.map((dataset) => `<option value="${escapeHtml(dataset.id)}" ${dataset.id === state.currentDatasetId ? "selected" : ""}>${escapeHtml(dataset.name)}</option>`).join("");
+}
+
+async function renderVizPage() {
+  destroyCharts();
+  fillVizSelect();
+  const grid = $("#viz-grid");
+  const subtitle = $("#viz-subtitle");
+  if (!state.currentDetail) {
+    if (subtitle) subtitle.textContent = "برای دیدن نمودارها یک دیتاست انتخاب کنید.";
+    if (grid) grid.innerHTML = '<div class="empty-state viz-empty"><div class="empty-icon">◔</div><h3>داده‌ای برای نمایش نیست</h3><p>یک فایل اضافه کنید تا نمودارها بر اساس نوع ستون‌ها ساخته شوند.</p></div>';
+    return;
+  }
+  if (subtitle) subtitle.textContent = `نمودارهای پیشنهادی برای «${state.currentDetail.name}» — بر اساس نوع هر ستون`;
+  try {
+    state.vizOptions = await api(`/api/datasets/${state.currentDatasetId}/chart-options`);
+  } catch (error) {
+    showToast(error.message);
+    return;
+  }
+  if (!state.vizOptions.length) {
+    grid.innerHTML = '<div class="empty-state viz-empty"><div class="empty-icon">◔</div><h3>نمودار مناسبی پیدا نشد</h3><p>دیتاست باید حداقل یک ستون عددی داشته باشد.</p></div>';
+    return;
+  }
+
+  grid.innerHTML = state.vizOptions.map((option) => {
+    const kinds = vizApplicableKinds(option);
+    const active = state.vizKinds[option.id] || option.kind;
+    const buttons = kinds.map((kind) => `<button class="viz-kind ${kind === active ? "active" : ""}" type="button" data-viz-kind="${kind}" data-viz-option="${escapeHtml(option.id)}">${VIZ_KIND_LABEL[kind]}</button>`).join("");
+    return `<article class="viz-card" data-viz-card="${escapeHtml(option.id)}">
+      <header class="viz-head"><div><h3>${escapeHtml(option.title)}</h3><p class="viz-note">${escapeHtml(option.reason)} — ${escapeHtml(option.x)}${option.y ? " × " + escapeHtml(option.y) : ""}</p></div><div class="viz-switch" role="group" aria-label="نوع نمودار">${buttons}</div></header>
+      <div class="viz-canvas" id="viz-canvas-${escapeHtml(option.id)}"></div>
+      <p class="viz-foot" id="viz-note-${escapeHtml(option.id)}"></p>
+    </article>`;
+  }).join("");
+
+  grid.querySelectorAll("[data-viz-kind]").forEach((button) => button.addEventListener("click", () => {
+    state.vizKinds[button.dataset.vizOption] = button.dataset.vizKind;
+    renderVizPage();
+  }));
+
+  await Promise.all(state.vizOptions.map(async (option) => {
+    const kind = state.vizKinds[option.id] || option.kind;
+    const canvas = document.getElementById(`viz-canvas-${option.id}`);
+    const note = document.getElementById(`viz-note-${option.id}`);
+    try {
+      const query = new URLSearchParams({ kind, x: option.x });
+      if (option.y) query.set("y", option.y);
+      const viz = await api(`/api/datasets/${state.currentDatasetId}/chart?${query.toString()}`);
+      state.vizData[option.id] = viz;
+      renderVizChart(viz, canvas);
+      if (note) note.textContent = viz.note || "";
+    } catch (error) {
+      if (canvas) canvas.innerHTML = `<div class="viz-error">${escapeHtml(error.message)}</div>`;
+      if (note) note.textContent = "";
+    }
+  }));
 }
 
 // ---------------------------------------------------------------- CSV
@@ -845,6 +1087,8 @@ function bindShell() {
   $$("[data-question]").forEach((button) => button.addEventListener("click", () => { $("#question-input").value = button.dataset.question; $("#question-input").focus(); }));
   $("#dataset-search").addEventListener("input", () => { state.page = 1; renderDatasetsTable(); });
   $("#insight-dataset-select").addEventListener("change", (event) => selectDataset(event.target.value, false));
+  const vizSelect = $("#viz-dataset-select");
+  if (vizSelect) vizSelect.addEventListener("change", (event) => selectDataset(event.target.value, false));
   $("#print-report").addEventListener("click", () => window.print());
   $("#alerts-button").addEventListener("click", toggleNotificationPanel);
   const clearChat = $("#clear-chat");
