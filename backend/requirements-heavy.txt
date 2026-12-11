@@ -1,0 +1,4 @@
+# Large binary wheels (~65 MB on ARM). Kept in a separate layer so that
+# changing a small dependency does not re-download them.
+pandas==2.2.2
+pyarrow==26.0.1

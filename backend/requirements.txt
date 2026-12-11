@@ -1,7 +1,9 @@
+-r requirements-heavy.txt
+
 fastapi==0.115.0
-uvicorn[standard]==0.30.6
-pandas==2.2.2
-pyarrow==26.0.1
+# Core uvicorn only: the [standard] extras (uvloop, httptools, watchfiles,
+# websockets, python-dotenv, pyyaml) add ~5.5 MB of wheels the app never uses.
+uvicorn==0.30.6
 cryptography==46.0.3
 openpyxl==3.1.5
 python-multipart==0.0.9

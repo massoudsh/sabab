@@ -3,14 +3,33 @@
 # ---- build stage: resolve Python dependencies once ----
 FROM python:3.12-slim AS builder
 
-ENV PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+# Slow links: give pip time and retries instead of aborting a large download.
+# The BuildKit cache mount below keeps wheels between builds, so a rebuild
+# reuses pandas/pyarrow instead of downloading ~65 MB again.
+ENV PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_DEFAULT_TIMEOUT=180 \
+    PIP_RETRIES=10
+
+# Point this at a regional mirror if PyPI is slow, e.g.
+#   docker compose build --build-arg PIP_INDEX_URL=https://mirror.example/simple
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ENV PIP_INDEX_URL=${PIP_INDEX_URL}
 
 RUN python -m venv /opt/venv
 ENV PATH="/opt/venv/bin:${PATH}"
 
+# Layer 1: the large binary wheels (~65 MB on ARM). Isolated so that changing
+# any small dependency below does not invalidate or re-download them.
+# --only-binary forbids source builds: a compile here would take far longer
+# than the download and needs a toolchain we deliberately do not ship.
+COPY backend/requirements-heavy.txt /tmp/requirements-heavy.txt
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    pip install --only-binary=:all: -r /tmp/requirements-heavy.txt
+
+# Layer 2: everything else (small, pure-Python or small wheels).
 COPY backend/requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    pip install --only-binary=:all: -r /tmp/requirements.txt
 
 # ---- runtime stage ----
 FROM python:3.12-slim AS runtime
