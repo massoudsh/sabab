@@ -1,6 +1,6 @@
 -r requirements-heavy.txt
 
-fastapi==0.115.0
+fastapi==0.165.2
 # Core uvicorn only: the [standard] extras (uvloop, httptools, watchfiles,
 # websockets, python-dotenv, pyyaml) add ~5.5 MB of wheels the app never uses.
 uvicorn==0.30.6
