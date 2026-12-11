@@ -1,0 +1,10 @@
+{"question": "مجموع فروش چقدر است؟", "intent": "aggregate", "answer_contains": "250"}
+{"question": "میانگین فروش چقدر است؟", "intent": "aggregate", "answer_contains": "41.67"}
+{"question": "بیشترین فروش چقدر است؟", "intent": "aggregate", "answer_contains": "100"}
+{"question": "کمترین فروش چقدر است؟", "intent": "aggregate", "answer_contains": "10"}
+{"question": "تعداد فروش چقدر است؟", "intent": "aggregate", "answer_contains": "6"}
+{"question": "فروش به تفکیک شهر چقدر است؟", "intent": "groupby", "answer_contains": "180"}
+{"question": "فروش به تفکیک محصول چقدر است؟", "intent": "groupby", "answer_contains": "170"}
+{"question": "روند فروش چطور بوده؟", "intent": "trend", "answer_contains": "روند"}
+{"question": "چرا فروش افت کرد؟", "intent": "explain_change", "answer_contains": "مجموع"}
+{"question": "مجموع فروش تهران چقدر است؟", "intent": "aggregate", "answer_contains": "180"}

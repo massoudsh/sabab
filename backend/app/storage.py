@@ -1,11 +1,10 @@
+import fcntl
 import json
 import os
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from threading import RLock
-
-import fcntl
 
 _LOCK = RLock()
 

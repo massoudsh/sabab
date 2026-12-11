@@ -2,17 +2,21 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import datetime, timezone
-from typing import Any, Callable
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
 
 from .datastore import DATA_DIR
 from .storage import atomic_json, locked
 
 STORE_PATH = DATA_DIR / "workspace.json"
 
+# users/sessions/workspaces/audit/insight_state رکوردهای مشترک یا سیستمی‌اند
+# و فیلتر مالکیت روی آن‌ها اعمال نمی‌شود.
 KINDS = (
     "users",
     "sessions",
+    "workspaces",
     "connections",
     "dashboards",
     "alerts",
@@ -21,10 +25,16 @@ KINDS = (
     "kpi_targets",
     "metrics",
     "notifications",
+    "chat_history",
+    "insight_feedback",
+    "insight_configs",
+    "llm_traces",
+    "insight_state",
+    "audit",
 )
 
-# رکوردهایی که به یک کاربر تعلق دارند. users و sessions استثنا هستند.
-OWNED_KINDS = tuple(kind for kind in KINDS if kind not in ("users", "sessions"))
+SYSTEM_KINDS = ("users", "sessions", "workspaces", "audit", "insight_state")
+OWNED_KINDS = tuple(kind for kind in KINDS if kind not in SYSTEM_KINDS)
 
 
 def _load() -> dict[str, list[dict[str, Any]]]:
@@ -53,7 +63,7 @@ def find_record(kind: str, predicate: Callable[[dict[str, Any]], bool]) -> dict[
 def add_record(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
     with locked(STORE_PATH):
         data = _load()
-        record = {**payload, "id": uuid.uuid4().hex[:12], "created_at": datetime.now(timezone.utc).isoformat()}
+        record = {**payload, "id": uuid.uuid4().hex[:12], "created_at": datetime.now(UTC).isoformat()}
         data[kind].insert(0, record)
         atomic_json(STORE_PATH, data)
         return record
@@ -102,6 +112,7 @@ def claim_legacy_records(owner_id: str) -> int:
             for record in data[kind]:
                 if not record.get("owner_id"):
                     record["owner_id"] = owner_id
+                    record.setdefault("workspace_id", owner_id)
                     claimed += 1
         if claimed:
             atomic_json(STORE_PATH, data)

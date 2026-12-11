@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import pandas as pd
-from typing import Optional
 
 from . import jalali
-
 
 AGG_FUNCS = {
     "sum": "sum",
@@ -47,7 +45,7 @@ def numeric_columns(df: pd.DataFrame) -> list[str]:
     return [c for c in df.columns if pd.api.types.is_numeric_dtype(df[c])]
 
 
-def categorical_columns(df: pd.DataFrame, date_cols: Optional[list[str]] = None) -> list[str]:
+def categorical_columns(df: pd.DataFrame, date_cols: list[str] | None = None) -> list[str]:
     date_cols = date_cols or []
     return [
         c for c in df.columns
@@ -63,7 +61,7 @@ def as_datetime(df: pd.DataFrame, col: str) -> pd.Series:
     return pd.to_datetime(df[col], errors="coerce", format="mixed")
 
 
-def aggregate_column(df: pd.DataFrame, column: str, func: str, filters: Optional[dict] = None):
+def aggregate_column(df: pd.DataFrame, column: str, func: str, filters: dict | None = None):
     d = apply_filters(df, filters)
     series = d[column].dropna()
     if func == "count":
@@ -72,7 +70,7 @@ def aggregate_column(df: pd.DataFrame, column: str, func: str, filters: Optional
     return None if pd.isna(value) else float(value)
 
 
-def apply_filters(df: pd.DataFrame, filters: Optional[dict]) -> pd.DataFrame:
+def apply_filters(df: pd.DataFrame, filters: dict | None) -> pd.DataFrame:
     if not filters:
         return df
     d = df
@@ -87,9 +85,9 @@ def groupby_aggregate(
     metric_col: str,
     group_col: str,
     func: str = "sum",
-    top_n: Optional[int] = None,
+    top_n: int | None = None,
     ascending: bool = False,
-    filters: Optional[dict] = None,
+    filters: dict | None = None,
 ) -> pd.DataFrame:
     d = apply_filters(df, filters)
     grouped = d.groupby(group_col, dropna=False)[metric_col].agg(func).reset_index()

@@ -1,0 +1,16 @@
+name: Agent task
+description: A self-contained task an AI agent can pick up cold.
+body:
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What exists today, with file paths.
+  - type: textarea
+    id: tasks
+    attributes:
+      label: Tasks
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria

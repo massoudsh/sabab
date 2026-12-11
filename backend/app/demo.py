@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 import random
 import secrets
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pandas as pd
 
@@ -35,7 +35,7 @@ def enabled() -> bool:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 def demo_user() -> dict:
@@ -85,12 +85,16 @@ def _build_frame(seed: int = 1403) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _seed_records(user_id: str) -> None:
-    user = {"id": user_id, "email": DEMO_EMAIL, "name": DEMO_NAME}
-    dataset = datastore.save_upload(DEMO_DATASET_NAME, _build_frame().to_csv(index=False).encode("utf-8"), owner_id=user_id)
+def _seed_records(user_id: str, workspace_id: str) -> None:
+    dataset = datastore.save_upload(
+        DEMO_DATASET_NAME,
+        _build_frame().to_csv(index=False).encode("utf-8"),
+        owner_id=user_id,
+        workspace_id=workspace_id,
+    )
     dataset_id = dataset["id"]
 
-    base = {"owner_id": user_id, "demo": True}
+    base = {"owner_id": user_id, "workspace_id": workspace_id, "demo": True}
     workspace.add_record("connections", {**base, "name": "فایل فروش نمایشی", "kind": "file", "dataset_id": dataset_id})
     workspace.add_record("dashboards", {**base, "name": "داشبورد فروش", "dataset_id": dataset_id, "widgets": ["overview", "insights", "forecast"]})
     workspace.add_record("metrics", {**base, "name": "فروش کل", "dataset_id": dataset_id, "metric_col": "فروش", "func": "sum", "group_col": None, "filters": {}})
@@ -115,8 +119,8 @@ def _seed_records(user_id: str) -> None:
     )
 
 
-def _clear(user_id: str) -> None:
-    for dataset in datastore.list_datasets(user_id):
+def _clear(user_id: str, workspace_id: str) -> None:
+    for dataset in datastore.list_datasets(workspace_id):
         try:
             datastore.delete_dataset(dataset["id"])
         except datastore.DatasetError:
@@ -135,10 +139,11 @@ def seed(force: bool = False) -> bool:
     if not enabled():
         return False
     user = demo_user()
-    if not force and datastore.list_datasets(user["id"]):
+    workspace_id = user.get("workspace_id") or user["id"]
+    if not force and datastore.list_datasets(workspace_id):
         return False
-    _clear(user["id"])
-    _seed_records(user["id"])
+    _clear(user["id"], workspace_id)
+    _seed_records(user["id"], workspace_id)
     return True
 
 

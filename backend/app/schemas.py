@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -12,7 +12,9 @@ class DatasetMeta(BaseModel):
     rows: int
     columns: list[str]
     truncated: bool = False
-    original_rows: Optional[int] = None
+    original_rows: int | None = None
+    source: str | None = None
+    storage: str | None = None
 
 
 class DatasetDetail(DatasetMeta):
@@ -43,11 +45,30 @@ class UserInfo(BaseModel):
     id: str
     email: str
     name: str
+    role: str = "member"
+    workspace_id: str | None = None
 
 
 class AuthResponse(BaseModel):
     user: UserInfo
     token: str
+
+
+class WorkspaceInfo(BaseModel):
+    id: str
+    name: str
+    role: str
+    members: list[UserInfo] = []
+    invite_code: str | None = None
+
+
+class JoinWorkspaceRequest(BaseModel):
+    code: str
+    role: str = "member"
+
+
+class RoleUpdate(BaseModel):
+    role: str
 
 
 class AskRequest(BaseModel):
@@ -71,11 +92,26 @@ class AskResponse(BaseModel):
     ok: bool
     intent: str
     answer: str
-    table: Optional[list[dict[str, Any]]] = None
-    chart: Optional[ChartData] = None
+    table: list[dict[str, Any]] | None = None
+    chart: ChartData | None = None
     filters: dict[str, str] = {}
-    group_col: Optional[str] = None
-    metric_col: Optional[str] = None
+    group_col: str | None = None
+    metric_col: str | None = None
+    source: str | None = None
+
+
+class ChatEntry(BaseModel):
+    id: str
+    question: str
+    answer: str
+    intent: str
+    filters: dict[str, str] = {}
+    created_at: str
+
+
+class ChatHistoryPage(BaseModel):
+    items: list[ChatEntry]
+    total: int
 
 
 class ColumnProfile(BaseModel):
@@ -83,8 +119,8 @@ class ColumnProfile(BaseModel):
     type: str
     null_pct: float
     distinct: int
-    min: Optional[Any] = None
-    max: Optional[Any] = None
+    min: Any | None = None
+    max: Any | None = None
     sample: list[str] = []
 
 
@@ -92,15 +128,33 @@ class Insight(BaseModel):
     type: str
     severity: str
     narrative: str
-    metric_col: Optional[str] = None
-    group_col: Optional[str] = None
-    chart: Optional[ChartData] = None
+    key: str | None = None
+    suggestion: str | None = None
+    feedback: bool | None = None
+    metric_col: str | None = None
+    group_col: str | None = None
+    chart: ChartData | None = None
+
+
+class InsightFeedbackCreate(BaseModel):
+    dataset_id: str
+    key: str
+    helpful: bool
+
+
+class InsightConfigUpdate(BaseModel):
+    trend_pct: float | None = None
+    concentration_pct: float | None = None
+    null_pct: float | None = None
+    outlier_z: float | None = None
+    seasonality: bool | None = None
 
 
 class ConnectionCreate(BaseModel):
     name: str
     kind: str = "file"
     dataset_id: str
+    config: dict[str, Any] = {}
 
 
 class DashboardCreate(BaseModel):
@@ -121,13 +175,13 @@ class CommentCreate(BaseModel):
     dataset_id: str
     author: str
     body: str
-    dashboard_id: Optional[str] = None
+    dashboard_id: str | None = None
 
 
 class SavedQuestionCreate(BaseModel):
     dataset_id: str
     question: str
-    note: Optional[str] = None
+    note: str | None = None
 
 
 class KpiTargetCreate(BaseModel):
@@ -142,5 +196,5 @@ class MetricCreate(BaseModel):
     dataset_id: str
     metric_col: str
     func: str = "sum"
-    group_col: Optional[str] = None
+    group_col: str | None = None
     filters: dict[str, str] = {}

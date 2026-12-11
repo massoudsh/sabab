@@ -1,8 +1,7 @@
 import pytest
-from fastapi.testclient import TestClient
-
 from app import datastore, scheduler, workspace
 from app.main import app
+from fastapi.testclient import TestClient
 
 SALES_CSV = (
     "شهر,محصول,فروش,تاریخ\n"
@@ -10,7 +9,7 @@ SALES_CSV = (
     "تهران,ب,50,1403/01/06\n"
     "شیراز,الف,30,1403/02/05\n"
     "شیراز,ب,20,1403/02/06\n"
-).encode("utf-8")
+).encode()
 
 
 @pytest.fixture
