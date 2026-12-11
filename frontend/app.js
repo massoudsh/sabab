@@ -14,7 +14,7 @@ const state = {
   user: null, currentView: "dashboard", currentDatasetId: null, currentDetail: null,
   currentInsights: [], kpis: [], alerts: [], allAlerts: [], connections: [], comments: [],
   dashboards: [], savedQuestions: [], metrics: [], notifications: [], profile: [],
-  datasets: [], datasetTotal: 0, page: 1,
+  datasets: [], datasetTotal: 0, page: 1, demo: false,
 };
 
 const titles = { dashboard: "نمای کلی", datasets: "دیتاست‌ها", insights: "بینش‌ها", reports: "گزارش‌ها", settings: "تنظیمات" };
@@ -31,7 +31,10 @@ async function api(path, options = {}) {
   if (authToken) headers.Authorization = `Bearer ${authToken}`;
   const response = await fetch(API_BASE + path, { ...options, headers });
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401) { signOut(); throw new Error(data.detail || "نشست شما منقضی شده است."); }
+  if (response.status === 401) {
+    if (!state.demo) signOut();
+    throw new Error(data.detail || "نشست شما منقضی شده است.");
+  }
   if (!response.ok) throw new Error(data.detail || "خطای غیرمنتظره از سرور");
   return data;
 }
@@ -46,9 +49,28 @@ function showAuthScreen() {
 function showApp() {
   $("#auth-screen").classList.add("hidden");
   $("#app-shell").classList.remove("hidden");
-  $("#user-name").textContent = state.user?.name || "کاربر";
+  $("#user-name").textContent = state.demo ? "نمایشی" : (state.user?.name || "کاربر");
   $("#user-avatar").textContent = (state.user?.name || "چ").trim().charAt(0);
-  $("#account-email").textContent = state.user?.email || "—";
+  $("#account-email").textContent = state.demo ? "حساب نمایشی مشترک — بدون ورود" : (state.user?.email || "—");
+  $("#demo-banner").classList.toggle("hidden", !state.demo);
+  document.body.classList.toggle("has-demo", state.demo);
+  const logoutButton = $("#logout-button");
+  if (logoutButton) logoutButton.classList.toggle("hidden", state.demo);
+}
+
+function bindDemo() {
+  const reset = $("#demo-reset");
+  if (reset) reset.addEventListener("click", async () => {
+    if (!window.confirm("دادهٔ نمایشی به حالت اولیه برگردد؟ تغییرات شما پاک می‌شود.")) return;
+    try {
+      await api("/api/demo/reset", { method: "POST" });
+      state.currentDatasetId = null; state.currentDetail = null;
+      await loadDatasets();
+      await loadNotifications();
+      renderDashboard(); renderInsightsPage(); renderReport();
+      showToast("دادهٔ نمایشی بازنشانی شد");
+    } catch (error) { showToast(error.message); }
+  });
 }
 
 function setAuthError(message) { $("#auth-error").textContent = message || ""; }
@@ -747,7 +769,17 @@ async function bootstrap() {
   bindAuth();
   bindShell();
   bindSettings();
+  bindDemo();
   applySettings();
+
+  const demoInfo = await fetch(API_BASE + "/api/demo").then((response) => response.json()).catch(() => ({ enabled: false }));
+  if (demoInfo.enabled) {
+    state.demo = true;
+    state.user = demoInfo.user;
+    authToken = "";
+    await startApp();
+    return;
+  }
 
   if (!authToken) { showAuthScreen(); return; }
   try {

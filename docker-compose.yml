@@ -7,6 +7,11 @@ services:
     container_name: chera
     ports:
       - "${CHERA_PORT:-8000}:8000"
+    environment:
+      CHERA_DEMO: "${CHERA_DEMO:-0}"
+      CHERA_SESSION_DAYS: "${CHERA_SESSION_DAYS:-14}"
+      CHERA_ALERT_INTERVAL: "${CHERA_ALERT_INTERVAL:-300}"
+      CHERA_ALLOWED_ORIGINS: "${CHERA_ALLOWED_ORIGINS:-}"
     volumes:
       - chera-data:/app/backend/data
     restart: unless-stopped

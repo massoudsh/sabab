@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import analytics, auth, datastore, insights, metrics, nlu, scheduler, workspace
+from . import analytics, auth, datastore, demo, insights, metrics, nlu, scheduler, workspace
 from .schemas import (
     AlertCreate,
     AskRequest,
@@ -34,12 +34,13 @@ from .schemas import (
 FRONTEND_DIR = Path(__file__).resolve().parent.parent.parent / "frontend"
 LANDING_DIR = Path(__file__).resolve().parent.parent.parent / "landing"
 
-PUBLIC_API_PATHS = {"/api/health", "/api/auth/register", "/api/auth/login"}
+PUBLIC_API_PATHS = {"/api/health", "/api/auth/register", "/api/auth/login", "/api/demo"}
 MAX_PAGE_SIZE = 200
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    demo.seed()
     scheduler.start()
     yield
     scheduler.stop()
@@ -78,6 +79,9 @@ async def require_session(request: Request, call_next):
     path = request.url.path
     if path.startswith("/api/") and path not in PUBLIC_API_PATHS and request.method != "OPTIONS":
         user = auth.user_for_token(_bearer_token(request))
+        # حالت نمایشی: بدون توکن هم همه به حساب نمایشی دسترسی دارند.
+        if not user and demo.enabled():
+            user = demo.demo_user()
         if not user:
             return JSONResponse(status_code=401, content={"detail": "برای دسترسی باید وارد شوید."})
         request.state.user = user
@@ -97,6 +101,22 @@ User = Depends(current_user)
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/api/demo")
+def demo_status():
+    """وضعیت حالت نمایشی؛ فرانت‌اند از این مسیر برای رد کردن صفحهٔ ورود استفاده می‌کند."""
+    if not demo.enabled():
+        return {"enabled": False}
+    return {"enabled": True, "user": demo.public_demo_user(), "dataset": demo.DEMO_DATASET_NAME}
+
+
+@app.post("/api/demo/reset")
+def demo_reset():
+    if not demo.enabled():
+        raise HTTPException(status_code=404, detail="حالت نمایشی فعال نیست.")
+    demo.reset()
+    return {"ok": True}
 
 
 # ---------------------------------------------------------------- auth

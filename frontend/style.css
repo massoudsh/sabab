@@ -40,3 +40,9 @@ body.reduce-motion *,body.reduce-motion *:before,body.reduce-motion *:after{anim
 .pagination .secondary-button:disabled{opacity:.45;cursor:default}
 .metric-actions{display:flex;gap:6px;align-items:center;flex-shrink:0}
 .main-content{position:relative}
+.demo-banner{position:fixed;top:0;right:0;left:0;z-index:20;display:flex;align-items:center;justify-content:center;gap:14px;background:linear-gradient(90deg,#4d46bd,#16b8a6);color:#fff;font-size:11px;padding:8px 16px;text-align:center}
+.demo-banner.hidden{display:none}
+.demo-reset{border:1px solid rgba(255,255,255,.55);background:rgba(255,255,255,.14);color:#fff;border-radius:20px;padding:4px 12px;font-size:10px}
+.demo-reset:hover{background:rgba(255,255,255,.26)}
+body.has-demo .app-shell{padding-top:34px}
+body.has-demo .notification-panel{top:108px}
